@@ -213,6 +213,82 @@ while IFS= read -r line; do
 done <<<"$out"
 verdict "colour codes are reset on every line" "$balanced" "$(printf '%s' "$out" | cat -v)"
 
+echo "── without jq (basic view)"
+case ${OSTYPE:-} in
+  darwin*)            jq_hint='brew install jq' ;;
+  msys*|cygwin*|win*) jq_hint='winget install jqlang.jq' ;;
+  *)                  jq_hint='sudo apt install jq' ;;
+esac
+NOJQ=no-such-jq-command
+nojq()   { payload "$1" | STATUSLINE_JQ=$NOJQ NO_COLOR=1 STATUSLINE_GIT_TTL=0 "$SCRIPT" 2>&1; }
+# nocheck <name> <fixture|json> <expected substring>...
+nocheck() {
+  local name=$1 fx=$2 out ok=1 miss='' want; shift 2
+  out=$(nojq "$fx")
+  for want in "$@"; do [[ $out == *"$want"* ]] || { ok=0; miss+=" [missing: $want]"; }; done
+  verdict "$name$miss" "$ok" "$out"
+}
+# norefute <name> <fixture|json> <forbidden substring>...
+norefute() {
+  local name=$1 fx=$2 out ok=1 hit='' no; shift 2
+  out=$(nojq "$fx")
+  for no in "$@"; do [[ $out == *"$no"* ]] && { ok=0; hit+=" [found: $no]"; }; done
+  verdict "$name$hit" "$ok" "$out"
+}
+
+nocheck  "no jq: full fixture"        full "Opus 5.5 │ demo-project" "ctx ▰▰▱▱▱▱▱▱▱▱ 16%" '$64.64'
+nocheck  "no jq: install hint"        full "jq not found" "$jq_hint"
+nocheck  "no jq: danger fixture"      danger "▰▰▰▰▰▰▰▰▰▱ 92%" '$73.46'
+nocheck  "no jq: minimal fixture"     minimal "Sonnet 5.5 │ tmp" "ctx ▱▱▱▱▱▱▱▱▱▱ –" '$0.00'
+norefute "no jq: no errors"           full "unbound" "error" "command not found"
+out=$(printf 'not json' | STATUSLINE_JQ=$NOJQ NO_COLOR=1 "$SCRIPT" 2>&1)
+[[ $out == "statusline: unreadable input" ]]; verdict "no jq: garbage input" "$(( $? == 0 ))" "$out"
+
+# Keys are looked up inside their own object only.
+j='{"rate_limits":{"five_hour":{"used_percentage":77}},"model":{"display_name":"x"},"context_window":{"context_window_size":200000}}'
+nocheck  "no jq: context % only from context_window" "$j" "ctx ▱▱▱▱▱▱▱▱▱▱ –"
+norefute "no jq: rate limit % not used for context"  "$j" "77"
+j='{"model":{"display_name":"a}b{\"c","id":"m"},"context_window":{"used_percentage":40}}'
+nocheck  "no jq: braces and quotes inside strings" "$j" 'a}b{"c' "40%"
+j=$(jq -nc --arg c 'C:\Users\me\proj\src' --arg p 'C:\Users\me\proj' '{model:{display_name:"x"},workspace:{current_dir:$c,project_dir:$p}}')
+nocheck  "no jq: Windows path"         "$j" "x │ proj/src"
+norefute "no jq: no backslashes"       "$j" '\'
+j=$(jq -nc --arg n 'back\slash and tail\' '{model:{display_name:$n}}')
+nocheck  "no jq: escaped backslashes"  "$j" 'back\slash and tail\'
+nocheck  "no jq: escaped slash"        '{"model":{"display_name":"x\/y"}}' "x/y"
+out=$(nojq '{"model":{"display_name":"a\u001b[31mb"},"session_name":"c\u001bd"}')
+[[ $out != *$'\e'* ]]; verdict "no jq: no escape sequences reach the terminal" "$(( $? == 0 ))" "$(printf '%s' "$out" | cat -v)"
+nocheck  "no jq: model id when no display name" '{"model":{"id":"claude-x"}}' "claude-x"
+out=$(nojq '{"cost":{"total_cost_usd":1}}')
+[[ ${out%%$'\n'*} == '?' && $out == *'$1.00'* ]]; verdict "no jq: no model shows ?" "$(( $? == 0 ))" "$out"
+
+nocheck  "no jq: cost rounds up"       '{"model":{"id":"x"},"cost":{"total_cost_usd":9.999}}' '$10.00'
+nocheck  "no jq: half a cent"          '{"model":{"id":"x"},"cost":{"total_cost_usd":0.005}}' '$0.01'
+nocheck  "no jq: whole dollars"        '{"model":{"id":"x"},"cost":{"total_cost_usd":3}}' '$3.00'
+norefute "no jq: exponent cost hidden" '{"model":{"id":"x"},"cost":{"total_cost_usd":1e-3}}' '$'
+nocheck  "no jq: fractional percent"   '{"model":{"id":"x"},"context_window":{"used_percentage":16.9}}' "16%"
+nocheck  "no jq: negative percent"     '{"model":{"id":"x"},"context_window":{"used_percentage":-3}}' "ctx ▱▱▱▱▱▱▱▱▱▱ 0%"
+LC_ALL=de_DE.UTF-8 nocheck "no jq: cost ignores de_DE locale" full '$64.64'
+
+nocolor() { payload "$1" | env -u NO_COLOR STATUSLINE_JQ=$NOJQ STATUSLINE_GIT_TTL=0 "${@:2}" "$SCRIPT" 2>&1; }
+out=$(nocolor full)
+[[ $out == *$'\e[31m$64.64'* ]]; verdict "no jq: cost over the limit is red" "$(( $? == 0 ))" "$out"
+out=$(payload '{"model":{"id":"x"},"cost":{"total_cost_usd":2}}' | env -u NO_COLOR STATUSLINE_JQ=$NOJQ STATUSLINE_COST_WARN=1.5 "$SCRIPT")
+[[ $out == *$'\e[33m$2.00'* ]]; verdict "no jq: custom warn threshold is yellow" "$(( $? == 0 ))" "$out"
+out=$(payload '{"model":{"id":"x"},"cost":{"total_cost_usd":60}}' | env -u NO_COLOR STATUSLINE_JQ=$NOJQ STATUSLINE_COST_CRIT=bogus "$SCRIPT")
+[[ $out == *$'\e[31m$60.00'* ]]; verdict "no jq: invalid limit falls back to 50" "$(( $? == 0 ))" "$out"
+out=$(payload '{"model":{"id":"x"},"cost":{"total_cost_usd":9.99}}' | env -u NO_COLOR STATUSLINE_JQ=$NOJQ "$SCRIPT")
+[[ $out == *$'\e[32m$9.99'* ]]; verdict "no jq: cost below warn is green" "$(( $? == 0 ))" "$out"
+out=$(nocolor full); balanced=1
+while IFS= read -r line; do
+  [[ $line == *$'\e['* ]] || balanced=0
+  rest=${line##*$'\e[0m'}
+  [[ $rest == *$'\e['* ]] && balanced=0
+done <<<"$out"
+verdict "no jq: colour codes are reset on every line" "$balanced" "$(printf '%s' "$out" | cat -v)"
+
+nocheck  "no jq: git branch"           "$(ws "$repo")" "repo on @$sha"
+
 echo "── #2-#4 installer"
 # INST_MODE picks the install mode (link or direct); empty means the platform default.
 inst() { CLAUDE_CONFIG_DIR=$1 CC_STATUSLINE_INSTALL_MODE=${INST_MODE-link} "$INSTALL" "${@:2}" 2>&1; }
@@ -228,6 +304,11 @@ out=$(inst "$c" --help); rc=$?
 out=$(inst "$c" --uninstall extra); verdict "install: extra argument exits 2" "$(( $? == 2 ))" "$out"
 out=$(INST_MODE=copy inst "$c"); rc=$?
 [[ $rc == 2 && -z $(cmd_of "$c") ]]; verdict "install: invalid mode exits 2 and changes nothing" "$(( $? == 0 ))" "$out"
+
+c=$WORK/cfg-nojq
+out=$(CLAUDE_CONFIG_DIR=$c STATUSLINE_JQ=no-such-jq-command "$INSTALL" 2>&1); rc=$?
+[[ $rc == 1 && $out == *"jq is required"*"$jq_hint"* && ! -e $c ]]
+verdict "install: without jq, says how to install it and changes nothing" "$(( $? == 0 ))" "$out"
 
 c=$WORK/cfg-other; mkdir -p "$c"
 echo '{"statusLine":{"type":"command","command":"/opt/other.sh"}}' > "$c/settings.json"
@@ -334,6 +415,12 @@ else
   avg=$(NO_COLOR=1 STATUSLINE_GIT_TTL=0 time_ms "$SCRIPT")
 fi
 verdict "perf avg ${avg}ms (budget ${budget}ms; starting bash and jq alone: ${floor}ms)" "$(( avg < budget ))"
+if (( WINDOWS )); then
+  avg=$(NO_COLOR=1 STATUSLINE_GIT_TTL=0 STATUSLINE_JQ=no-such-jq-command time_ms bash "$SCRIPT")
+else
+  avg=$(NO_COLOR=1 STATUSLINE_GIT_TTL=0 STATUSLINE_JQ=no-such-jq-command time_ms "$SCRIPT")
+fi
+verdict "perf without jq avg ${avg}ms (budget ${budget}ms)" "$(( avg < budget ))"
 
 echo "── $pass passed, $fail failed, $skipped skipped"
 (( fail == 0 ))

@@ -12,6 +12,10 @@
 #   STATUSLINE_COST_CRIT   session cost turning red, USD    (default 50)
 #   STATUSLINE_GIT_TTL     seconds to cache git status      (default 5)
 #   NO_COLOR               disable ANSI colours when set
+#   STATUSLINE_JQ          jq command to use                (default jq)
+#
+# Without jq, a reduced statusline (model, folder, branch, context, cost) is
+# parsed in pure bash, with a hint on how to install jq for the rest.
 
 # Most variables below are assigned by eval "$vars" (one jq pass).
 # shellcheck disable=SC2154
@@ -22,11 +26,233 @@ COST_WARN=${STATUSLINE_COST_WARN:-10}
 COST_CRIT=${STATUSLINE_COST_CRIT:-50}
 GIT_TTL=${STATUSLINE_GIT_TTL:-5}
 [[ $GIT_TTL =~ ^[0-9]+$ ]] || GIT_TTL=5
+JQ=${STATUSLINE_JQ:-jq}
 
 IFS= read -r -d '' input || true   # whole stdin, without forking cat
 
-if ! command -v jq >/dev/null 2>&1; then
-  echo "statusline: jq not installed"
+# ── Styling ────────────────────────────────────────────────────────────────
+if [[ -n ${NO_COLOR:-} ]]; then
+  R='' B='' D='' RED='' YEL='' GRN='' CYA='' MAG='' BLU=''
+else
+  R=$'\e[0m' B=$'\e[1m' D=$'\e[2m'
+  RED=$'\e[31m' YEL=$'\e[33m' GRN=$'\e[32m' CYA=$'\e[36m' MAG=$'\e[35m' BLU=$'\e[34m'
+fi
+SEP=" ${D}│${R} "
+LQ='“' RQ='”'   # typographic quotes around the session name
+
+# level <pct>: sets LEVEL to the colour for a 0-100 usage percentage
+# (an integer: both the jq pass and the basic view guarantee it).
+level() {
+  if   (( $1 >= 80 )); then LEVEL=$RED
+  elif (( $1 >= 50 )); then LEVEL=$YEL
+  else LEVEL=$GRN; fi
+}
+
+# bar <pct> <width>: sets BAR
+bar() {
+  local p=$1 w=$2 filled i
+  BAR=''
+  (( p > 100 )) && p=100
+  filled=$(( (p * w + 50) / 100 ))
+  for (( i = 0; i < w; i++ )); do
+    if (( i < filled )); then BAR+='▰'; else BAR+='▱'; fi
+  done
+}
+
+# git_info <dir>: sets GIT_INFO to "branch[*]" (or "@sha[*]" when detached),
+# cached a few seconds so large repos stay snappy. One git call: status v2
+# has it all. The cache file holds "<epoch><TAB><dir><TAB><info>", read with
+# builtins (no stat, cat or cksum). The file name is the directory with
+# punctuation flattened, so different directories can share a name; the
+# stored <dir> must match. (dir and info never contain a tab: both parsers
+# strip control characters, and git forbids them in branch names.)
+git_info() {
+  local dir=$1 cache_dir file='' now ts cdir cached status line head='' oid='' dirty=''
+  GIT_INFO=''
+  [[ -d $dir ]] || return 0
+  now=${EPOCHSECONDS:-$(date +%s)}
+  cache_dir="${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/claude-statusline-$UID"
+  # The parent (runtime or temp dir) already exists; without it, just don't cache.
+  [[ -d $cache_dir ]] || mkdir -m 700 "$cache_dir" 2>/dev/null
+  # In a shared /tmp someone else could pre-create the directory (or a link):
+  # only cache in a real directory we own.
+  if [[ -d $cache_dir && ! -L $cache_dir && -O $cache_dir ]]; then
+    file=${dir//[!A-Za-z0-9]/_}
+    (( ${#file} > 180 )) && file=${file: -180}
+    file="$cache_dir/git2-$file"
+    if [[ -f $file ]] && IFS=$'\t' read -r ts cdir cached < "$file" \
+       && [[ $cdir == "$dir" && $ts =~ ^[0-9]+$ ]] && (( now - ts < GIT_TTL )); then
+      GIT_INFO=$cached; return 0
+    fi
+  fi
+  if status=$(git -C "$dir" --no-optional-locks status --porcelain=v2 --branch 2>/dev/null); then
+    while IFS= read -r line; do
+      line=${line%$'\r'}
+      case $line in
+        '# branch.oid '*)  oid=${line#'# branch.oid '} ;;
+        '# branch.head '*) head=${line#'# branch.head '} ;;
+        '#'*) ;;
+        ?*) dirty='*'; break ;;
+      esac
+    done <<<"$status"
+    if [[ $head == '(detached)' ]]; then GIT_INFO="@${oid:0:7}"; else GIT_INFO=$head; fi
+    GIT_INFO+=$dirty
+  fi
+  # Write then rename, so a parallel session never reads a half-written file.
+  if [[ -n $file ]]; then
+    printf '%s\t%s\t%s\n' "$now" "$dir" "$GIT_INFO" > "$file.$$" 2>/dev/null \
+      && mv -f "$file.$$" "$file" 2>/dev/null
+  fi
+  return 0
+}
+
+# where_of <cwd> <proj>: sets WHERE to "folder[/subfolder] on branch[*]".
+# Paths use forward slashes (both parsers normalise Windows paths).
+where_of() {
+  local cwd=$1 proj=$2
+  WHERE=''
+  if [[ -n $cwd && $cwd != "$proj" && $cwd == "$proj"/* ]]; then
+    WHERE="${BLU}${proj##*/}${R}${D}/${cwd#"$proj"/}${R}"
+  elif [[ -n $cwd && $cwd != "$proj" ]]; then
+    WHERE="${BLU}${cwd##*/}${R}"
+  elif [[ -n $proj ]]; then
+    WHERE="${BLU}${proj##*/}${R}"
+  fi
+  git_info "${cwd:-$proj}"
+  [[ -n $GIT_INFO ]] && WHERE+="${WHERE:+ }${D}on${R} ${CYA}${GIT_INFO}${R}"
+  return 0
+}
+
+# ── Without jq: a reduced statusline, parsed in pure bash ─────────────────
+# Not a JSON parser: it finds a few known keys, which is enough for the
+# payload Claude Code sends. \uXXXX escapes are shown as typed.
+
+# json_object <text> <key>: sets OBJ to the body of the first "key": {...},
+# matching braces outside strings.
+json_object() {
+  local text=$1 re="\"$2\"[[:space:]]*:[[:space:]]*[{]" rest i c depth=1 instr=0 esc=0
+  OBJ=''
+  [[ $text =~ $re ]] || return 1
+  rest=${text#*"${BASH_REMATCH[0]}"}
+  for (( i = 0; i < ${#rest}; i++ )); do
+    c=${rest:i:1}
+    if (( esc )); then
+      esc=0
+    elif (( instr )); then
+      if [[ $c == '\' ]]; then esc=1; elif [[ $c == '"' ]]; then instr=0; fi
+    else
+      case $c in
+        '"') instr=1 ;;
+        '{') depth=$(( depth + 1 )) ;;
+        '}') depth=$(( depth - 1 ))
+             if (( depth == 0 )); then OBJ=${rest:0:i}; return 0; fi ;;
+      esac
+    fi
+  done
+  return 1
+}
+
+# json_string <text> <key>: sets STR to the first "key": "..." value,
+# unescaped, with control characters removed.
+json_string() {
+  local re="\"$2\"[[:space:]]*:[[:space:]]*\"(([^\"\\\\]|\\\\.)*)\"" bs='\' ph=$'\001'
+  STR=''
+  [[ $1 =~ $re ]] || return 1
+  STR=${BASH_REMATCH[1]}
+  STR=${STR//"$bs$bs"/$ph}            # \\ first, so it can't pair with what follows
+  STR=${STR//"$bs\""/\"}
+  STR=${STR//"$bs/"//}
+  STR=${STR//"${bs}n"/ }; STR=${STR//"${bs}t"/ }; STR=${STR//"${bs}r"/ }
+  STR=${STR//"$ph"/$bs}
+  STR=${STR//[[:cntrl:]]/}
+  return 0
+}
+
+# json_number <text> <key>: sets NUM to a plain non-negative decimal
+# ("16", "64.64"), 0 for a negative one, or empty for anything else
+# (null, strings, exponents).
+json_number() {
+  local re="\"$2\"[[:space:]]*:[[:space:]]*(-?[0-9][0-9.eE+-]*)" ok='^[0-9]+([.][0-9]+)?$'
+  NUM=''
+  [[ $1 =~ $re ]] || return 1
+  NUM=${BASH_REMATCH[1]}
+  [[ $NUM == -* ]] && NUM=0
+  [[ $NUM =~ $ok ]] || NUM=''
+  return 0
+}
+
+# norm_path <path>: sets NPATH with forward slashes and no trailing slash,
+# as the jq pass does.
+norm_path() {
+  local bs='\'
+  NPATH=${1//"$bs"//}
+  while [[ $NPATH == ?*/ ]]; do NPATH=${NPATH%/}; done
+  return 0
+}
+
+# to_cents <decimal> [default cents]: sets CENTS, rounded to the nearest
+# cent. Integer arithmetic only: printf %f would follow LC_NUMERIC. Anything
+# but a plain decimal gives the default (or 0).
+to_cents() {
+  local ok='^[0-9]+([.][0-9]+)?$' int frac
+  CENTS=${2:-0}
+  [[ $1 =~ $ok ]] || return 0
+  int=${1%%.*}; frac=''
+  [[ $1 == *.* ]] && frac=${1#*.}
+  frac="${frac}000"
+  CENTS=$(( 10#$int * 100 + 10#${frac:0:2} + (10#${frac:2:1} >= 5) ))
+}
+
+render_without_jq() {
+  local model='' cwd='' proj='' pct='' usd='' cents warn crit cc l1 l2
+  if [[ $input != *'{'* ]]; then echo "statusline: unreadable input"; return 0; fi
+  if json_object "$input" model; then
+    json_string "$OBJ" display_name || json_string "$OBJ" id
+    model=$STR
+  fi
+  if json_object "$input" workspace; then
+    json_string "$OBJ" current_dir && cwd=$STR
+    json_string "$OBJ" project_dir && proj=$STR
+  fi
+  [[ -z $cwd ]] && json_string "$input" cwd && cwd=$STR
+  norm_path "$cwd"; cwd=$NPATH
+  norm_path "${proj:-$cwd}"; proj=$NPATH
+  json_object "$input" context_window && json_number "$OBJ" used_percentage && pct=${NUM%%.*}
+  json_object "$input" cost && json_number "$OBJ" total_cost_usd && usd=$NUM
+
+  l1="${B}${MAG}${model:-?}${R}"
+  where_of "$cwd" "$proj"
+  [[ -n $WHERE ]] && l1+="${SEP}${WHERE}"
+
+  if [[ -n $pct ]]; then
+    level "$pct"; bar "$pct" 10
+    l2="ctx ${LEVEL}${BAR} ${pct}%${R}"
+  else
+    bar 0 10
+    l2="ctx ${D}${BAR} –${R}"
+  fi
+  if [[ -n $usd ]]; then
+    to_cents "$usd"; cents=$CENTS
+    to_cents "$COST_CRIT" 5000; crit=$CENTS
+    to_cents "$COST_WARN" 1000; warn=$CENTS
+    if   (( cents >= crit )); then cc=$RED
+    elif (( cents >= warn )); then cc=$YEL
+    else cc=$GRN; fi
+    l2+="${SEP}${cc}\$$(( cents / 100 )).$(( cents % 100 / 10 ))$(( cents % 10 ))${R}"
+  fi
+
+  printf '%s\n' "$l1" "$l2" \
+    "${YEL}jq not found${R} ${D}· basic view · for the full statusline: ${JQ_HINT}${R}"
+}
+
+case ${OSTYPE:-} in
+  darwin*)            JQ_HINT='brew install jq' ;;
+  msys*|cygwin*|win*) JQ_HINT='winget install jqlang.jq' ;;
+  *)                  JQ_HINT='sudo apt install jq (or your package manager)' ;;
+esac
+
+if ! command -v "$JQ" >/dev/null 2>&1; then
+  render_without_jq
   exit 0
 fi
 
@@ -34,7 +260,7 @@ fi
 # Everything that bash later does arithmetic on is coerced to an integer here:
 # a string reaching (( )) is evaluated as an expression, which is both fragile
 # and, on old bash, a command-injection vector.
-vars=$(jq -r --arg cost_warn "$COST_WARN" --arg cost_crit "$COST_CRIT" '
+vars=$("$JQ" -r --arg cost_warn "$COST_WARN" --arg cost_crit "$COST_CRIT" '
   def num:  if type == "number" then .
             elif type == "string" then (tonumber? // null)
             else null end;
@@ -123,82 +349,6 @@ fi
 # strips control characters), so dropping every CR is safe.
 eval "${vars//$'\r'/}"
 
-# ── Styling ────────────────────────────────────────────────────────────────
-if [[ -n ${NO_COLOR:-} ]]; then
-  R='' B='' D='' RED='' YEL='' GRN='' CYA='' MAG='' BLU=''
-else
-  R=$'\e[0m' B=$'\e[1m' D=$'\e[2m'
-  RED=$'\e[31m' YEL=$'\e[33m' GRN=$'\e[32m' CYA=$'\e[36m' MAG=$'\e[35m' BLU=$'\e[34m'
-fi
-SEP=" ${D}│${R} "
-LQ='“' RQ='”'   # typographic quotes around the session name
-
-# level <pct>: sets LEVEL to the colour for a 0-100 usage percentage
-# (an integer, guaranteed by the jq pass).
-level() {
-  if   (( $1 >= 80 )); then LEVEL=$RED
-  elif (( $1 >= 50 )); then LEVEL=$YEL
-  else LEVEL=$GRN; fi
-}
-
-# bar <pct> <width>: sets BAR
-bar() {
-  local p=$1 w=$2 filled i
-  BAR=''
-  (( p > 100 )) && p=100
-  filled=$(( (p * w + 50) / 100 ))
-  for (( i = 0; i < w; i++ )); do
-    if (( i < filled )); then BAR+='▰'; else BAR+='▱'; fi
-  done
-}
-
-# git_info <dir>: sets GIT_INFO to "branch[*]" (or "@sha[*]" when detached),
-# cached a few seconds so large repos stay snappy. One git call: status v2
-# has it all. The cache file holds "<epoch><TAB><dir><TAB><info>", read with
-# builtins (no stat, cat or cksum). The file name is the directory with
-# punctuation flattened, so different directories can share a name; the
-# stored <dir> must match. (dir and info never contain a tab: the jq pass
-# strips control characters, and git forbids them in branch names.)
-git_info() {
-  local dir=$1 cache_dir file='' now ts cdir cached status line head='' oid='' dirty=''
-  GIT_INFO=''
-  [[ -d $dir ]] || return 0
-  now=${EPOCHSECONDS:-$(date +%s)}
-  cache_dir="${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/claude-statusline-$UID"
-  # The parent (runtime or temp dir) already exists; without it, just don't cache.
-  [[ -d $cache_dir ]] || mkdir -m 700 "$cache_dir" 2>/dev/null
-  # In a shared /tmp someone else could pre-create the directory (or a link):
-  # only cache in a real directory we own.
-  if [[ -d $cache_dir && ! -L $cache_dir && -O $cache_dir ]]; then
-    file=${dir//[!A-Za-z0-9]/_}
-    (( ${#file} > 180 )) && file=${file: -180}
-    file="$cache_dir/git2-$file"
-    if [[ -f $file ]] && IFS=$'\t' read -r ts cdir cached < "$file" \
-       && [[ $cdir == "$dir" && $ts =~ ^[0-9]+$ ]] && (( now - ts < GIT_TTL )); then
-      GIT_INFO=$cached; return 0
-    fi
-  fi
-  if status=$(git -C "$dir" --no-optional-locks status --porcelain=v2 --branch 2>/dev/null); then
-    while IFS= read -r line; do
-      line=${line%$'\r'}
-      case $line in
-        '# branch.oid '*)  oid=${line#'# branch.oid '} ;;
-        '# branch.head '*) head=${line#'# branch.head '} ;;
-        '#'*) ;;
-        ?*) dirty='*'; break ;;
-      esac
-    done <<<"$status"
-    if [[ $head == '(detached)' ]]; then GIT_INFO="@${oid:0:7}"; else GIT_INFO=$head; fi
-    GIT_INFO+=$dirty
-  fi
-  # Write then rename, so a parallel session never reads a half-written file.
-  if [[ -n $file ]]; then
-    printf '%s\t%s\t%s\n' "$now" "$dir" "$GIT_INFO" > "$file.$$" 2>/dev/null \
-      && mv -f "$file.$$" "$file" 2>/dev/null
-  fi
-  return 0
-}
-
 # ── Line 1: who and where ──────────────────────────────────────────────────
 l1="${B}${MAG}${model}${R}"
 [[ -n $effort ]] && l1+=" ${D}·${R} ${effort}"
@@ -206,17 +356,8 @@ l1="${B}${MAG}${model}${R}"
 [[ $fast == true ]] && l1+=" ${YEL}⚡fast${R}"
 [[ -n $agent ]] && l1+=" ${D}·${R} ${CYA}agent:${agent}${R}"
 
-where=''
-if [[ -n $cwd && $cwd != "$proj" && $cwd == "$proj"/* ]]; then
-  where="${BLU}${proj##*/}${R}${D}/${cwd#"$proj"/}${R}"
-elif [[ -n $cwd && $cwd != "$proj" ]]; then
-  where="${BLU}${cwd##*/}${R}"
-elif [[ -n $proj ]]; then
-  where="${BLU}${proj##*/}${R}"
-fi
-git_info "${cwd:-$proj}"
-[[ -n $GIT_INFO ]] && where+="${where:+ }${D}on${R} ${CYA}${GIT_INFO}${R}"
-[[ -n $where ]] && l1+="${SEP}${where}"
+where_of "$cwd" "$proj"
+[[ -n $WHERE ]] && l1+="${SEP}${WHERE}"
 
 [[ -n $session ]] && l1+="${SEP}${D}${LQ}${session}${RQ}${R}"
 [[ $style != default ]] && l1+="${SEP}style:${style}"
