@@ -252,15 +252,17 @@ out=$(payload full | bash -c "$(cmd_of "$c")" 2>&1)
 before=$(backups "$c")
 INST_MODE=direct inst "$c" >/dev/null
 verdict "direct: re-running makes no new backup" "$(( $(backups "$c") == before ))"
-out=$(INST_MODE=link inst "$c" --uninstall)
+out=$(INST_MODE='link' inst "$c" --uninstall)
 [[ -z $(cmd_of "$c") ]]; verdict "uninstall in link mode removes a direct install" "$(( $? == 0 ))" "$out"
 INST_MODE=direct inst "$c" >/dev/null
-odd="$WORK/it's a \$repo dir"; mkdir -p "$odd/cfg"; cp "$SCRIPT" "$INSTALL" "$odd/"
-echo '{}' > "$odd/cfg/settings.json"
-CLAUDE_CONFIG_DIR="$odd/cfg" CC_STATUSLINE_INSTALL_MODE=direct "$odd/install.sh" >/dev/null 2>&1
-out=$(payload "{$M}" | NO_COLOR=1 bash -c "$(cmd_of "$odd/cfg")" 2>&1)
+# Only the repo path is odd: the config dir is ~/.claude in real use, and jq
+# for Windows (a native program) can't open paths Git Bash doesn't convert.
+odd="$WORK/it's a \$repo dir"; mkdir -p "$odd"; cp "$SCRIPT" "$INSTALL" "$odd/"
+c_odd=$WORK/cfg-odd; mkdir -p "$c_odd"; echo '{}' > "$c_odd/settings.json"
+CLAUDE_CONFIG_DIR=$c_odd CC_STATUSLINE_INSTALL_MODE=direct "$odd/install.sh" >/dev/null 2>&1
+out=$(payload "{$M}" | NO_COLOR=1 bash -c "$(cmd_of "$c_odd")" 2>&1)
 [[ ${out%%$'\n'*} == x ]]
-verdict "direct: repo path with spaces, quotes and \$ still runs" "$(( $? == 0 ))" "$(cmd_of "$odd/cfg"): $out"
+verdict "direct: repo path with spaces, quotes and \$ still runs" "$(( $? == 0 ))" "$(cmd_of "$c_odd"): $out"
 out=$(INST_MODE=direct inst "$c" --uninstall)
 [[ -z $(cmd_of "$c") && $(jq -r .theme "$c/settings.json") == dark ]]
 verdict "direct: uninstall removes statusLine, keeps other keys" "$(( $? == 0 ))" "$out"
@@ -314,13 +316,24 @@ fi
 echo "── #12 performance"
 # Time only statusline.sh: the payload is prepared once, outside the loop.
 body=$(payload full)
-TIMEFORMAT=%3R
-secs=$( { time (for _ in 1 2 3 4 5 6 7 8 9 10; do
-  NO_COLOR=1 STATUSLINE_GIT_TTL=0 "$SCRIPT" <<<"$body" >/dev/null
-done) ; } 2>&1 )
-total_ms=$(( 10#${secs//[.,]/} ))
-avg=$(( total_ms / 10 ))
-verdict "perf avg ${avg}ms (budget 100ms)" "$(( avg < 100 ))"
+time_ms() {  # time_ms <command...>: average ms over 10 runs fed $body
+  local secs
+  TIMEFORMAT=%3R
+  secs=$( { time (for _ in 1 2 3 4 5 6 7 8 9 10; do "$@" <<<"$body" >/dev/null; done) ; } 2>&1 )
+  echo $(( 10#${secs//[.,]/} / 10 ))
+}
+# Starting bash and jq alone costs ~100ms on Windows, so it gets a larger
+# budget; the floor is printed so a regression in the script itself shows.
+# Run the script as Claude Code does: via its path (link mode), or with
+# `bash <path>` on Windows (direct mode).
+if (( WINDOWS )); then budget=250; else budget=100; fi
+floor=$(time_ms bash -c 'jq -r .model.id >/dev/null')
+if (( WINDOWS )); then
+  avg=$(NO_COLOR=1 STATUSLINE_GIT_TTL=0 time_ms bash "$SCRIPT")
+else
+  avg=$(NO_COLOR=1 STATUSLINE_GIT_TTL=0 time_ms "$SCRIPT")
+fi
+verdict "perf avg ${avg}ms (budget ${budget}ms; starting bash and jq alone: ${floor}ms)" "$(( avg < budget ))"
 
 echo "── $pass passed, $fail failed, $skipped skipped"
 (( fail == 0 ))

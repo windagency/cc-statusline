@@ -30,7 +30,7 @@ STAMP=$(date +%Y%m%d%H%M%S)
 # Git Bash's ln -s silently copies unless Developer Mode is on).
 case ${CC_STATUSLINE_INSTALL_MODE:-} in
   link|direct) MODE=$CC_STATUSLINE_INSTALL_MODE ;;
-  '') case ${OSTYPE:-} in msys*|cygwin*|win*) MODE=direct ;; *) MODE=link ;; esac ;;
+  '') case ${OSTYPE:-} in msys*|cygwin*|win*) MODE='direct' ;; *) MODE='link' ;; esac ;;
   *) echo "CC_STATUSLINE_INSTALL_MODE must be link or direct" >&2; exit 2 ;;
 esac
 # Claude Code wants forward-slash Windows paths (C:/Users/...). Single-quote
