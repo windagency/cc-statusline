@@ -219,7 +219,7 @@ case ${OSTYPE:-} in
   msys*|cygwin*|win*) jq_hint='winget install jqlang.jq' ;;
   *)                  jq_hint='sudo apt install jq' ;;
 esac
-NOJQ=no-such-jq-command
+NOJQ='no-such-jq-command'
 nojq()   { payload "$1" | STATUSLINE_JQ=$NOJQ NO_COLOR=1 STATUSLINE_GIT_TTL=0 "$SCRIPT" 2>&1; }
 # nocheck <name> <fixture|json> <expected substring>...
 nocheck() {
