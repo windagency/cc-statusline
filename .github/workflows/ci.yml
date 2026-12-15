@@ -1,0 +1,44 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q jq shellcheck locales
+          sudo locale-gen de_DE.UTF-8 fr_FR.UTF-8
+
+      - name: Install dependencies (macOS), test under the system bash 3.2
+        if: runner.os == 'macOS'
+        run: |
+          brew install jq shellcheck
+          mkdir -p "$RUNNER_TEMP/bash32"
+          ln -s /bin/bash "$RUNNER_TEMP/bash32/bash"
+          echo "$RUNNER_TEMP/bash32" >> "$GITHUB_PATH"
+
+      - run: bash --version | head -1
+
+      # Warnings and errors fail the build; style notes (e.g. SC2016 on the
+      # single-quoted jq programs) don't.
+      - name: Lint
+        run: shellcheck --severity=warning statusline.sh install.sh tests/run.sh
+
+      - name: Test
+        run: tests/run.sh

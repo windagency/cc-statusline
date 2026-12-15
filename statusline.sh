@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Claude Code statusline: model, context, cache, cost and plan limits at a glance.
-# Reads the session JSON on stdin, prints up to 3 lines. Must stay fast (<50ms)
-# and must never fail: any missing field is simply omitted.
+# Reads the session JSON on stdin, prints up to 3 lines. Must stay fast (budget
+# 100ms, enforced by tests/run.sh) and must never fail: any missing or malformed
+# field is simply omitted. Keep it bash 3.2 compatible (macOS /bin/bash).
 #
 # Tunables (env, set them in your shell profile):
 #   STATUSLINE_COST_WARN   session cost turning yellow, USD (default 10)
@@ -9,11 +10,15 @@
 #   STATUSLINE_GIT_TTL     seconds to cache git status      (default 5)
 #   NO_COLOR               disable ANSI colours when set
 
+# Most variables below are assigned by eval "$vars" (one jq pass).
+# shellcheck disable=SC2154
+
 set -u
 
 COST_WARN=${STATUSLINE_COST_WARN:-10}
 COST_CRIT=${STATUSLINE_COST_CRIT:-50}
 GIT_TTL=${STATUSLINE_GIT_TTL:-5}
+[[ $GIT_TTL =~ ^[0-9]+$ ]] || GIT_TTL=5
 
 input=$(cat)
 
@@ -23,12 +28,23 @@ if ! command -v jq >/dev/null 2>&1; then
 fi
 
 # ── Extract and pre-format everything in a single jq pass ──────────────────
-vars=$(jq -r '
+# Everything that bash later does arithmetic on is coerced to an integer here:
+# a string reaching (( )) is evaluated as an expression, which is both fragile
+# and, on old bash, a command-injection vector.
+vars=$(jq -r --arg cost_warn "$COST_WARN" --arg cost_crit "$COST_CRIT" '
+  def num:  if type == "number" then .
+            elif type == "string" then (tonumber? // null)
+            else null end;
+  def int:  num | if . == null then null else floor end;
+  def pct:  int | if . == null then null elif . < 0 then 0 else . end;
+  # Plain text for the terminal: drop control characters (escape sequences).
+  def text: if . == null then "" else tostring | gsub("[[:cntrl:]]"; "") end;
   def human:
-    if . == null then ""
-    elif . >= 1000000 then "\((. / 100000 | floor) / 10)M"
-    elif . >= 1000 then "\(. / 1000 | round)k"
-    else tostring end;
+    num
+    | if . == null then ""
+      elif . >= 999500 then "\(([(. / 100000 | floor), 10] | max) / 10)M"
+      elif . >= 1000 then "\(. / 1000 | round)k"
+      else floor | tostring end;
   def pad2: tostring | if length < 2 then "0" + . else . end;
   def dur:  # seconds -> compact duration
     floor as $s
@@ -36,48 +52,58 @@ vars=$(jq -r '
       elif $s >= 3600 then "\($s / 3600 | floor)h\(($s % 3600) / 60 | floor | pad2)m"
       elif $s >= 60 then "\($s / 60 | floor)m"
       else "\($s)s" end;
-  def until: if . == null then "" else (. - now) | if . <= 0 then "now" else dur end end;
-  def ms: if . == null then "" else (. / 1000 | dur) end;
+  def until: num | if . == null then "" else (. - now) | if . <= 0 then "now" else dur end end;
+  def ms:    num | if . == null then "" else (. / 1000 | dur) end;
 
   (.context_window // {}) as $cw
   | ($cw.current_usage // {}) as $u
   | (.prompt_cache // {}) as $pc
   | (.workspace // {}) as $ws
+  # Rounded to the cent first, so the colour always matches the amount shown.
+  | (.cost.total_cost_usd | num | if . == null then null else (. * 100 | round) / 100 end) as $usd
   | {
-      model:        (.model.display_name // .model.id // "?"),
-      effort:       (.effort.level // ""),
+      model:        (.model.display_name // .model.id // "?" | text),
+      effort:       (.effort.level | text),
       thinking:     (.thinking.enabled // false),
       fast:         (.fast_mode // false),
-      agent:        (.agent.name // ""),
-      vim:          (.vim.mode // ""),
-      style:        (.output_style.name // "default"),
-      version:      (.version // ""),
-      session:      (.session_name // ""),
-      cwd:          ($ws.current_dir // .cwd // ""),
-      proj:         ($ws.project_dir // $ws.current_dir // .cwd // ""),
+      agent:        (.agent.name | text),
+      vim:          (.vim.mode | text),
+      style:        (.output_style.name // "default" | text),
+      version:      (.version | text),
+      session:      (.session_name | text),
+      cwd:          ($ws.current_dir // .cwd | text),
+      proj:         ($ws.project_dir // $ws.current_dir // .cwd | text),
 
-      ctx_pct:      ($cw.used_percentage // null),
+      ctx_pct:      ($cw.used_percentage | pct),
       ctx_size:     ($cw.context_window_size | human),
-      ctx_used:     ((($u.input_tokens // 0) + ($u.cache_creation_input_tokens // 0)
-                      + ($u.cache_read_input_tokens // 0)) | human),
+      ctx_used:     ((($u.input_tokens | num // 0) + ($u.cache_creation_input_tokens | num // 0)
+                      + ($u.cache_read_input_tokens | num // 0)) | human),
       ctx_over200:  (.exceeds_200k_tokens // false),
 
       cache_known:  (.prompt_cache != null),
       cache_warm:   ($pc.warm // false),
       cache_left:   ($pc.expires_at | until),
-      cache_ttl:    ($pc.ttl // ""),
-      cache_hit:    (if $pc.hit_ratio == null then "" else ($pc.hit_ratio * 100 | floor | tostring) end),
+      cache_ttl:    ($pc.ttl | text),
+      cache_hit:    ($pc.hit_ratio | num | if . == null then "" else (. * 100 | floor | tostring) end),
       cache_cold:   ($pc.recache_tokens_if_cold | human),
 
-      cost:         (if .cost.total_cost_usd == null then "" else (.cost.total_cost_usd * 100 | round / 100) end),
+      # Formatted here, not with printf: bash printf honours LC_NUMERIC and
+      # misreads "64.64" in decimal-comma locales (de_DE prints "64,00").
+      cost:         (if $usd == null then ""
+                     else ($usd * 100 | round) as $c
+                          | "\($c / 100 | floor).\($c % 100 | pad2)" end),
+      cost_level:   (if $usd == null then ""
+                     elif $usd >= ($cost_crit | tonumber? // 50) then "crit"
+                     elif $usd >= ($cost_warn | tonumber? // 10) then "warn"
+                     else "ok" end),
       wall:         (.cost.total_duration_ms | ms),
       api:          (.cost.total_api_duration_ms | ms),
-      added:        (.cost.total_lines_added // 0),
-      removed:      (.cost.total_lines_removed // 0),
+      added:        (.cost.total_lines_added | int // 0),
+      removed:      (.cost.total_lines_removed | int // 0),
 
-      rl5_pct:      (.rate_limits.five_hour.used_percentage // null),
+      rl5_pct:      (.rate_limits.five_hour.used_percentage | pct),
       rl5_reset:    (.rate_limits.five_hour.resets_at | until),
-      rl7_pct:      (.rate_limits.seven_day.used_percentage // null),
+      rl7_pct:      (.rate_limits.seven_day.used_percentage | pct),
       rl7_reset:    (.rate_limits.seven_day.resets_at | until)
     }
   | to_entries[]
@@ -99,17 +125,16 @@ else
 fi
 SEP=" ${D}│${R} "
 
-# colour for a 0-100 usage percentage
+# colour for a 0-100 usage percentage (integer, guaranteed by the jq pass)
 level() {
-  local p=${1%.*}
-  if   (( p >= 80 )); then printf '%s' "$RED"
-  elif (( p >= 50 )); then printf '%s' "$YEL"
+  if   (( $1 >= 80 )); then printf '%s' "$RED"
+  elif (( $1 >= 50 )); then printf '%s' "$YEL"
   else printf '%s' "$GRN"; fi
 }
 
 # bar <pct> <width>
 bar() {
-  local p=${1%.*} w=$2 filled i out=''
+  local p=$1 w=$2 filled i out=''
   (( p > 100 )) && p=100
   filled=$(( (p * w + 50) / 100 ))
   for (( i = 0; i < w; i++ )); do
@@ -120,29 +145,38 @@ bar() {
 
 mtime() { stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null || echo 0; }
 
-# git "branch[*]" for a directory, cached a few seconds so large repos stay snappy
+# git "branch[*]" for a directory (or "@sha[*]" when detached), cached a few
+# seconds so large repos stay snappy. One git call: status v2 has it all.
 git_info() {
-  local dir=$1 cache_dir key file now info
+  local dir=$1 cache_dir file='' now status line head='' oid='' dirty='' info=''
   [[ -d $dir ]] || return 0
+  now=${EPOCHSECONDS:-$(date +%s)}
   cache_dir="${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/claude-statusline-$UID"
-  mkdir -p "$cache_dir" 2>/dev/null
-  key=$(printf '%s' "$dir" | cksum | cut -d' ' -f1)
-  file="$cache_dir/git-$key"
-  now=$(date +%s)
-  if [[ -f $file ]] && (( now - $(mtime "$file") < GIT_TTL )); then
-    cat "$file"; return 0
-  fi
-  info=''
-  if git -C "$dir" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-    local branch
-    branch=$(git -C "$dir" --no-optional-locks branch --show-current 2>/dev/null)
-    [[ -z $branch ]] && branch="@$(git -C "$dir" rev-parse --short HEAD 2>/dev/null)"
-    if [[ -n $(git -C "$dir" --no-optional-locks status --porcelain 2>/dev/null | head -1) ]]; then
-      branch+='*'
+  mkdir -m 700 -p "$cache_dir" 2>/dev/null
+  # In a shared /tmp someone else could pre-create the directory (or a link):
+  # only cache in a real directory we own.
+  if [[ -d $cache_dir && ! -L $cache_dir && -O $cache_dir ]]; then
+    file="$cache_dir/git-$(printf '%s' "$dir" | cksum | cut -d' ' -f1)"
+    if [[ -f $file ]] && (( now - $(mtime "$file") < GIT_TTL )); then
+      cat "$file"; return 0
     fi
-    info=$branch
   fi
-  printf '%s' "$info" > "$file" 2>/dev/null
+  if status=$(git -C "$dir" --no-optional-locks status --porcelain=v2 --branch 2>/dev/null); then
+    while IFS= read -r line; do
+      case $line in
+        '# branch.oid '*)  oid=${line#'# branch.oid '} ;;
+        '# branch.head '*) head=${line#'# branch.head '} ;;
+        '#'*) ;;
+        ?*) dirty='*'; break ;;
+      esac
+    done <<<"$status"
+    if [[ $head == '(detached)' ]]; then info="@${oid:0:7}"; else info=$head; fi
+    info+=$dirty
+  fi
+  # Write then rename, so a parallel session never reads a half-written file.
+  if [[ -n $file ]]; then
+    printf '%s' "$info" > "$file.$$" 2>/dev/null && mv -f "$file.$$" "$file" 2>/dev/null
+  fi
   printf '%s' "$info"
 }
 
@@ -153,15 +187,17 @@ l1="${B}${MAG}${model}${R}"
 [[ $fast == true ]] && l1+=" ${YEL}⚡fast${R}"
 [[ -n $agent ]] && l1+=" ${D}·${R} ${CYA}agent:${agent}${R}"
 
-where="${BLU}${proj##*/}${R}"
+where=''
 if [[ -n $cwd && $cwd != "$proj" && $cwd == "$proj"/* ]]; then
-  where+="${D}/${cwd#"$proj"/}${R}"
+  where="${BLU}${proj##*/}${R}${D}/${cwd#"$proj"/}${R}"
 elif [[ -n $cwd && $cwd != "$proj" ]]; then
   where="${BLU}${cwd##*/}${R}"
+elif [[ -n $proj ]]; then
+  where="${BLU}${proj##*/}${R}"
 fi
 branch=$(git_info "${cwd:-$proj}")
-[[ -n $branch ]] && where+=" ${D}on${R} ${CYA}${branch}${R}"
-l1+="${SEP}${where}"
+[[ -n $branch ]] && where+="${where:+ }${D}on${R} ${CYA}${branch}${R}"
+[[ -n $where ]] && l1+="${SEP}${where}"
 
 [[ -n $session ]] && l1+="${SEP}${D}“${session}”${R}"
 [[ $style != default ]] && l1+="${SEP}style:${style}"
@@ -172,7 +208,8 @@ l1+="${SEP}${where}"
 l2=''
 if [[ -n $ctx_pct ]]; then
   c=$(level "$ctx_pct")
-  l2="ctx ${c}$(bar "$ctx_pct" 10) ${ctx_pct%.*}%${R} ${D}${ctx_used}/${ctx_size}${R}"
+  l2="ctx ${c}$(bar "$ctx_pct" 10) ${ctx_pct}%${R}"
+  [[ -n $ctx_size ]] && l2+=" ${D}${ctx_used}/${ctx_size}${R}"
   [[ $ctx_over200 == true ]] && l2+=" ${YEL}>200k${R}"
 else
   l2="ctx ${D}$(bar 0 10) –${R}"
@@ -180,7 +217,8 @@ fi
 
 if [[ $cache_known == true ]]; then
   if [[ $cache_warm == true ]]; then
-    cache="${GRN}● cache${R} ${cache_left} left"
+    cache="${GRN}● cache${R}"
+    [[ -n $cache_left ]] && cache+=" ${cache_left} left"
   else
     cache="${YEL}○ cache cold${R}"
     [[ -n $cache_cold ]] && cache+=" ${D}(re-cache ${cache_cold})${R}"
@@ -194,10 +232,12 @@ l2+="${SEP}${GRN}+${added}${R} ${RED}-${removed}${R}"
 # ── Line 3: money, time and plan limits ────────────────────────────────────
 l3=''
 if [[ -n $cost ]]; then
-  if   awk -v c="$cost" -v t="$COST_CRIT" 'BEGIN{exit !(c>=t)}'; then cc=$RED
-  elif awk -v c="$cost" -v t="$COST_WARN" 'BEGIN{exit !(c>=t)}'; then cc=$YEL
-  else cc=$GRN; fi
-  l3="${cc}\$$(printf '%.2f' "$cost")${R}"
+  case $cost_level in
+    crit) cc=$RED ;;
+    warn) cc=$YEL ;;
+    *)    cc=$GRN ;;
+  esac
+  l3="${cc}\$${cost}${R}"
 fi
 if [[ -n $wall ]]; then
   t="${wall}"
@@ -208,7 +248,7 @@ for win in 5h 7d; do
   if [[ $win == 5h ]]; then p=$rl5_pct r=$rl5_reset; else p=$rl7_pct r=$rl7_reset; fi
   [[ -z $p ]] && continue
   c=$(level "$p")
-  seg="${win} ${c}$(bar "$p" 5) ${p%.*}%${R}"
+  seg="${win} ${c}$(bar "$p" 5) ${p}%${R}"
   [[ -n $r ]] && seg+=" ${D}↻${r}${R}"
   l3+="${l3:+$SEP}${seg}"
 done

@@ -10,14 +10,15 @@ $0.81 │ ⏱ 16m (api 2m) │ 5h ▱▱▱▱▱ 6% ↻4h35m │ 7d ▰▰▱�
 
 ## Install
 
-Requires `bash`, `jq` and `git`. Works on Linux and macOS.
+Requires `bash` (3.2 or later), `jq` and `git` (2.28 or later). Works on Linux and macOS.
 
 ```sh
 ./install.sh              # symlinks ~/.claude/statusline.sh to this repo and sets statusLine in ~/.claude/settings.json
 ./install.sh --uninstall  # removes both
+./install.sh --help
 ```
 
-The installer backs up `settings.json` first and leaves your other keys alone. Because `~/.claude/statusline.sh` is a symlink, edits to `statusline.sh` here apply to every session on its next render. If you move this repo, run the installer again. It respects `CLAUDE_CONFIG_DIR`.
+The installer backs up `settings.json` before changing it and leaves your other keys alone. It writes through a symlinked `settings.json`, so dotfiles setups keep working. If `~/.claude/statusline.sh` is a script of your own, it's moved to a `.bak-` file first. If another statusline is configured, the installer says it's replacing it; `--uninstall` only removes the statusline if it's this one. An unknown option stops the installer without changing anything. Because `~/.claude/statusline.sh` is a symlink, edits to `statusline.sh` here apply to every session on its next render. If you move this repo, run the installer again. It respects `CLAUDE_CONFIG_DIR`.
 
 ## What each segment means
 
@@ -48,11 +49,15 @@ Set these environment variables in your shell profile:
 | `STATUSLINE_GIT_TTL` | `5` | How many seconds git status stays cached |
 | `NO_COLOR` | unset | Turns off ANSI colours |
 
+The cost is always shown with a decimal point, whatever your locale. Its colour follows the amount shown, rounded to the cent. A threshold that isn't a number falls back to its default.
+
 ## Development
 
 ```sh
-tests/run.sh   # fixture-based assertions and a performance check (must stay under 100ms; about 14ms today)
+tests/run.sh   # rendering, git, installer and performance tests (budget 100ms; about 12ms today)
 ```
+
+The tests only touch a temporary directory: the git cache and the installer's config directory are redirected there. CI runs `shellcheck` and the tests on Ubuntu and on macOS under the system bash 3.2, so avoid bash 4+ features such as associative arrays and `mapfile`.
 
 The fixtures in `tests/fixtures/` are sanitised copies of a real payload from Claude Code 2.1.3xx. To see what your version sends, point `statusLine.command` at `tee /tmp/sl.json` for a moment.
 
