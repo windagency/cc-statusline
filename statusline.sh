@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Claude Code statusline: model, context, cache, cost and plan limits at a glance.
 # Reads the session JSON on stdin, prints up to 3 lines. Must stay fast (budget
-# 100ms, enforced by tests/run.sh) and must never fail: any missing or malformed
+# 100ms, 250ms on Windows, enforced by tests/run.sh) and must never fail: any missing or malformed
 # field is simply omitted. Keep it bash 3.2 compatible (macOS /bin/bash) and
 # runnable under Git Bash on Windows, where every process start is expensive:
 # a render starts only jq and, when the cache is stale, git. Helpers set
@@ -224,6 +224,30 @@ json_number() {
   return 0
 }
 
+# json_top <text>: sets TOP to the top-level object with the contents of
+# every nested object and array removed, so a key lookup in TOP can only
+# match a top-level key. Scans the whole payload: only used as a fallback.
+json_top() {
+  local n=${#1} i c depth=0 instr=0 esc=0
+  TOP=''
+  for (( i = 0; i < n; i++ )); do
+    c=${1:i:1}
+    if (( esc )); then
+      esc=0
+    elif (( instr )); then
+      if [[ $c == '\' ]]; then esc=1; elif [[ $c == '"' ]]; then instr=0; fi
+    else
+      case $c in
+        '"') instr=1 ;;
+        '{'|'[') depth=$(( depth + 1 )); (( depth == 1 )) && TOP+=$c; continue ;;
+        '}'|']') (( depth == 1 )) && TOP+=$c; depth=$(( depth - 1 )); continue ;;
+      esac
+    fi
+    (( depth == 1 )) && TOP+=$c
+  done
+  return 0
+}
+
 # norm_path <path>: sets NPATH with forward slashes and no trailing slash,
 # as the jq pass does.
 norm_path() {
@@ -245,7 +269,9 @@ render_without_jq() {
     json_string "$OBJ" current_dir && cwd=$STR
     json_string "$OBJ" project_dir && proj=$STR
   fi
-  [[ -z $cwd ]] && json_string "$input" cwd && cwd=$STR
+  if [[ -z $cwd ]]; then   # older payloads: a top-level cwd, never a nested one
+    json_top "$input"; json_string "$TOP" cwd && cwd=$STR
+  fi
   norm_path "$cwd"; cwd=$NPATH
   norm_path "${proj:-$cwd}"; proj=$NPATH
   json_object "$input" context_window && json_number "$OBJ" used_percentage && pct=${NUM%%.*}

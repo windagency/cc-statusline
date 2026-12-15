@@ -73,7 +73,7 @@ The cost is always shown with a decimal point, whatever your locale. Its colour 
 ## Development
 
 ```sh
-tests/run.sh   # rendering, git, installer and performance tests (budget 100ms; about 6ms on Linux)
+tests/run.sh   # rendering, git, installer and performance tests (budget 100ms, 250ms on Windows; about 10ms on Linux)
 ```
 
 The tests only touch a temporary directory: the git cache and the installer's config directory are redirected there. CI runs `shellcheck` (pinned to v0.11.0, on Linux) and the tests on Ubuntu, on macOS under the system bash 3.2, and on Windows under Git Bash. So avoid bash 4+ features such as associative arrays and `mapfile`. Starting a process is slow on Windows, so a render only starts `jq` and, when its cache is stale, `git`. (The basic view on bash older than 5, such as macOS's 3.2, also starts `date`, since it has no `jq` to tell the time.) The tests cover the basic view by pointing `STATUSLINE_JQ` at a command that doesn't exist. Helpers set variables rather than being called through `$(...)`, which would start a subshell.
