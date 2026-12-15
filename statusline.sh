@@ -27,6 +27,7 @@ COST_CRIT=${STATUSLINE_COST_CRIT:-50}
 GIT_TTL=${STATUSLINE_GIT_TTL:-5}
 [[ $GIT_TTL =~ ^[0-9]+$ ]] || GIT_TTL=5
 JQ=${STATUSLINE_JQ:-jq}
+epoch=''   # set by the jq pass
 
 IFS= read -r -d '' input || true   # whole stdin, without forking cat
 
@@ -59,6 +60,44 @@ bar() {
   done
 }
 
+# to_cents <decimal> [default cents]: sets CENTS, rounded to the nearest
+# cent. Integer arithmetic only: printf %f would follow LC_NUMERIC. Anything
+# but a plain decimal gives the default (or 0).
+to_cents() {
+  local ok='^[0-9]+([.][0-9]+)?$' int frac
+  CENTS=${2:-0}
+  [[ $1 =~ $ok ]] || return 0
+  int=${1%%.*}; frac=''
+  [[ $1 == *.* ]] && frac=${1#*.}
+  frac="${frac}000"
+  CENTS=$(( 10#$int * 100 + 10#${frac:0:2} + (10#${frac:2:1} >= 5) ))
+}
+
+# ctx_seg [pct]: sets CTX to "ctx <bar> <pct>%", or an empty dim bar when
+# the percentage is unknown.
+ctx_seg() {
+  if [[ -n $1 ]]; then
+    level "$1"; bar "$1" 10
+    CTX="ctx ${LEVEL}${BAR} $1%${R}"
+  else
+    bar 0 10
+    CTX="ctx ${D}${BAR} –${R}"
+  fi
+}
+
+# cost_seg <cents>: sets COST to "$12.34", coloured against the thresholds.
+# Both views pass whole cents, so the colour follows the amount shown and
+# both read the thresholds the same way.
+cost_seg() {
+  local cents=$1 warn crit cc
+  to_cents "$COST_CRIT" 5000; crit=$CENTS
+  to_cents "$COST_WARN" 1000; warn=$CENTS
+  if   (( cents >= crit )); then cc=$RED
+  elif (( cents >= warn )); then cc=$YEL
+  else cc=$GRN; fi
+  COST="${cc}\$$(( cents / 100 )).$(( cents % 100 / 10 ))$(( cents % 10 ))${R}"
+}
+
 # git_info <dir>: sets GIT_INFO to "branch[*]" (or "@sha[*]" when detached),
 # cached a few seconds so large repos stay snappy. One git call: status v2
 # has it all. The cache file holds "<epoch><TAB><dir><TAB><info>", read with
@@ -70,7 +109,9 @@ git_info() {
   local dir=$1 cache_dir file='' now ts cdir cached status line head='' oid='' dirty=''
   GIT_INFO=''
   [[ -d $dir ]] || return 0
-  now=${EPOCHSECONDS:-$(date +%s)}
+  # The jq pass supplies the time; bash 5 has it built in; only the basic
+  # view on older bash (macOS) starts date.
+  now=${epoch:-${EPOCHSECONDS:-$(date +%s)}}
   cache_dir="${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/claude-statusline-$UID"
   # The parent (runtime or temp dir) already exists; without it, just don't cache.
   [[ -d $cache_dir ]] || mkdir -m 700 "$cache_dir" 2>/dev/null
@@ -192,22 +233,9 @@ norm_path() {
   return 0
 }
 
-# to_cents <decimal> [default cents]: sets CENTS, rounded to the nearest
-# cent. Integer arithmetic only: printf %f would follow LC_NUMERIC. Anything
-# but a plain decimal gives the default (or 0).
-to_cents() {
-  local ok='^[0-9]+([.][0-9]+)?$' int frac
-  CENTS=${2:-0}
-  [[ $1 =~ $ok ]] || return 0
-  int=${1%%.*}; frac=''
-  [[ $1 == *.* ]] && frac=${1#*.}
-  frac="${frac}000"
-  CENTS=$(( 10#$int * 100 + 10#${frac:0:2} + (10#${frac:2:1} >= 5) ))
-}
-
 # render_without_jq <notice>: the basic view; <notice> is its third line.
 render_without_jq() {
-  local notice=$1 model='' cwd='' proj='' pct='' usd='' cents warn crit cc l1 l2
+  local notice=$1 model='' cwd='' proj='' pct='' usd='' l1 l2
   if [[ $input != *'{'* ]]; then echo "statusline: unreadable input"; return 0; fi
   if json_object "$input" model; then
     json_string "$OBJ" display_name || json_string "$OBJ" id
@@ -227,21 +255,10 @@ render_without_jq() {
   where_of "$cwd" "$proj"
   [[ -n $WHERE ]] && l1+="${SEP}${WHERE}"
 
-  if [[ -n $pct ]]; then
-    level "$pct"; bar "$pct" 10
-    l2="ctx ${LEVEL}${BAR} ${pct}%${R}"
-  else
-    bar 0 10
-    l2="ctx ${D}${BAR} –${R}"
-  fi
+  ctx_seg "$pct"; l2=$CTX
   if [[ -n $usd ]]; then
-    to_cents "$usd"; cents=$CENTS
-    to_cents "$COST_CRIT" 5000; crit=$CENTS
-    to_cents "$COST_WARN" 1000; warn=$CENTS
-    if   (( cents >= crit )); then cc=$RED
-    elif (( cents >= warn )); then cc=$YEL
-    else cc=$GRN; fi
-    l2+="${SEP}${cc}\$$(( cents / 100 )).$(( cents % 100 / 10 ))$(( cents % 10 ))${R}"
+    to_cents "$usd"; cost_seg "$CENTS"
+    l2+="${SEP}${COST}"
   fi
 
   printf '%s\n' "$l1" "$l2" "$notice"
@@ -292,8 +309,6 @@ prog='
   | ($cw.current_usage // {}) as $u
   | (.prompt_cache // {}) as $pc
   | (.workspace // {}) as $ws
-  # Rounded to the cent first, so the colour always matches the amount shown.
-  | (.cost.total_cost_usd | num | if . == null then null else (. * 100 | round) / 100 end) as $usd
   | {
       model:        (.model.display_name // .model.id // "?" | text),
       effort:       (.effort.level | text),
@@ -320,15 +335,12 @@ prog='
       cache_hit:    ($pc.hit_ratio | num | if . == null then "" else (. * 100 | floor | tostring) end),
       cache_cold:   ($pc.recache_tokens_if_cold | human),
 
-      # Formatted here, not with printf: bash printf honours LC_NUMERIC and
-      # misreads "64.64" in decimal-comma locales (de_DE prints "64,00").
-      cost:         (if $usd == null then ""
-                     else ($usd * 100 | round) as $c
-                          | "\($c / 100 | floor).\($c % 100 | pad2)" end),
-      cost_level:   (if $usd == null then ""
-                     elif $usd >= ($cost_crit | tonumber? // 50) then "crit"
-                     elif $usd >= ($cost_warn | tonumber? // 10) then "warn"
-                     else "ok" end),
+      # Whole cents: bash formats and colours them (cost_seg), with no
+      # floats, so LC_NUMERIC cannot turn 64.64 into 64,00. Negative is 0;
+      # absurd amounts are dropped rather than overflow bash arithmetic.
+      cost_cents:   (.cost.total_cost_usd | num
+                     | if . == null or . >= 1e13 then null elif . < 0 then 0
+                       else (. * 100 | round) end),
       wall:         (.cost.total_duration_ms | ms),
       api:          (.cost.total_api_duration_ms | ms),
       added:        (.cost.total_lines_added | int // 0),
@@ -337,12 +349,13 @@ prog='
       rl5_pct:      (.rate_limits.five_hour.used_percentage | pct),
       rl5_reset:    (.rate_limits.five_hour.resets_at | until),
       rl7_pct:      (.rate_limits.seven_day.used_percentage | pct),
-      rl7_reset:    (.rate_limits.seven_day.resets_at | until)
+      rl7_reset:    (.rate_limits.seven_day.resets_at | until),
+      epoch:        (now | floor)
     }
   | to_entries[]
   | "\(.key)=\(.value // "" | tostring | @sh)"
 '
-jq_args=(-r --arg cost_warn "$COST_WARN" --arg cost_crit "$COST_CRIT" "$prog")
+jq_args=(-r "$prog")
 vars=$("$JQ" "${jq_args[@]}" <<<"$input" 2>/dev/null)
 
 if [[ -z $vars ]]; then
@@ -376,15 +389,10 @@ where_of "$cwd" "$proj"
 [[ -n $version ]] && l1+="${SEP}${D}v${version}${R}"
 
 # ── Line 2: context and cache ──────────────────────────────────────────────
-l2=''
+ctx_seg "$ctx_pct"; l2=$CTX
 if [[ -n $ctx_pct ]]; then
-  level "$ctx_pct"; bar "$ctx_pct" 10
-  l2="ctx ${LEVEL}${BAR} ${ctx_pct}%${R}"
   [[ -n $ctx_size ]] && l2+=" ${D}${ctx_used}/${ctx_size}${R}"
   [[ $ctx_over200 == true ]] && l2+=" ${YEL}>200k${R}"
-else
-  bar 0 10
-  l2="ctx ${D}${BAR} –${R}"
 fi
 
 if [[ $cache_known == true ]]; then
@@ -403,13 +411,8 @@ l2+="${SEP}${GRN}+${added}${R} ${RED}-${removed}${R}"
 
 # ── Line 3: money, time and plan limits ────────────────────────────────────
 l3=''
-if [[ -n $cost ]]; then
-  case $cost_level in
-    crit) cc=$RED ;;
-    warn) cc=$YEL ;;
-    *)    cc=$GRN ;;
-  esac
-  l3="${cc}\$${cost}${R}"
+if [[ -n $cost_cents ]]; then
+  cost_seg "$cost_cents"; l3=$COST
 fi
 if [[ -n $wall ]]; then
   t="${wall}"

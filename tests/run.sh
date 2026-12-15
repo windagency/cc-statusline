@@ -49,21 +49,37 @@ payload() {
 run()       { payload "$1" | NO_COLOR=1 STATUSLINE_GIT_TTL=${STATUSLINE_GIT_TTL:-0} "$SCRIPT" 2>&1; }
 run_color() { payload "$1" | env -u NO_COLOR STATUSLINE_GIT_TTL=0 "$SCRIPT" 2>&1; }
 
-check() {  # check <name> <fixture|json> <expected substring>...
-  local name=$1 fx=$2 out rc ok=1 miss='' want; shift 2
-  out=$(run "$fx"); rc=$?
+# expect <runner> <name> <fixture|json> <expected substring>...
+# The runner (run, nojq) renders the payload; it must exit 0.
+expect() {
+  local runner=$1 name=$2 fx=$3 out rc ok=1 miss='' want; shift 3
+  out=$("$runner" "$fx"); rc=$?
   (( rc == 0 )) || { ok=0; miss+=" [exit $rc]"; }
   for want in "$@"; do
     [[ $out == *"$want"* ]] || { ok=0; miss+=" [missing: $want]"; }
   done
   verdict "$name$miss" "$ok" "$out"
 }
-
-refute() {  # refute <name> <fixture|json> <forbidden substring>...
-  local name=$1 fx=$2 out ok=1 hit='' no; shift 2
-  out=$(run "$fx")
+# reject <runner> <name> <fixture|json> <forbidden substring>...
+reject() {
+  local runner=$1 name=$2 fx=$3 out ok=1 hit='' no; shift 3
+  out=$("$runner" "$fx")
   for no in "$@"; do [[ $out == *"$no"* ]] && { ok=0; hit+=" [found: $no]"; }; done
   verdict "$name$hit" "$ok" "$out"
+}
+check()  { expect run "$@"; }
+refute() { reject run "$@"; }
+
+# colours_reset <name> <output>: every line has colour, and none is left
+# open after its last reset.
+colours_reset() {
+  local line rest balanced=1
+  while IFS= read -r line; do
+    [[ $line == *$'\e['* ]] || balanced=0
+    rest=${line##*$'\e[0m'}
+    [[ $rest == *$'\e['* ]] && balanced=0
+  done <<<"$2"
+  verdict "$1" "$balanced" "$(printf '%s' "$2" | cat -v)"
 }
 
 M='"model":{"display_name":"x"}'
@@ -196,6 +212,7 @@ refute "no backslashes in output"             "$(ws 'C:\Users\me\proj\src' 'C:\U
 echo "── CRLF output from jq (as jq for Windows may print)"
 mkdir -p "$WORK/crlf-bin"
 real_jq=$(command -v jq)
+real_jq_cmd=$real_jq
 # A jq that ends every line with CRLF (printf, not sed: BSD sed has no \r).
 printf '#!/usr/bin/env bash\n"%s" "$@" | while IFS= read -r l; do printf "%%s\\r\\n" "$l"; done\n' \
   "$real_jq" > "$WORK/crlf-bin/jq"
@@ -205,13 +222,7 @@ out=$(payload full | PATH="$WORK/crlf-bin:$PATH" NO_COLOR=1 STATUSLINE_GIT_TTL=0
 verdict "CRLF from jq is ignored" "$(( $? == 0 ))" "$(printf '%s' "$out" | cat -v)"
 
 echo "── #13 colours"
-out=$(run_color full); balanced=1
-while IFS= read -r line; do
-  [[ $line == *$'\e['* ]] || balanced=0                 # colour is actually on
-  rest=${line##*$'\e[0m'}
-  [[ $rest == *$'\e['* ]] && balanced=0                 # nothing left open after the last reset
-done <<<"$out"
-verdict "colour codes are reset on every line" "$balanced" "$(printf '%s' "$out" | cat -v)"
+colours_reset "colour codes are reset on every line" "$(run_color full)"
 
 echo "── without jq (basic view)"
 case ${OSTYPE:-} in
@@ -221,20 +232,8 @@ case ${OSTYPE:-} in
 esac
 NOJQ='no-such-jq-command'
 nojq()   { payload "$1" | STATUSLINE_JQ=$NOJQ NO_COLOR=1 STATUSLINE_GIT_TTL=0 "$SCRIPT" 2>&1; }
-# nocheck <name> <fixture|json> <expected substring>...
-nocheck() {
-  local name=$1 fx=$2 out ok=1 miss='' want; shift 2
-  out=$(nojq "$fx")
-  for want in "$@"; do [[ $out == *"$want"* ]] || { ok=0; miss+=" [missing: $want]"; }; done
-  verdict "$name$miss" "$ok" "$out"
-}
-# norefute <name> <fixture|json> <forbidden substring>...
-norefute() {
-  local name=$1 fx=$2 out ok=1 hit='' no; shift 2
-  out=$(nojq "$fx")
-  for no in "$@"; do [[ $out == *"$no"* ]] && { ok=0; hit+=" [found: $no]"; }; done
-  verdict "$name$hit" "$ok" "$out"
-}
+nocheck()  { expect nojq "$@"; }
+norefute() { reject nojq "$@"; }
 
 nocheck  "no jq: full fixture"        full "Opus 5.5 │ demo-project" "ctx ▰▰▱▱▱▱▱▱▱▱ 16%" '$64.64'
 nocheck  "no jq: install hint"        full "jq not found" "$jq_hint"
@@ -279,15 +278,30 @@ out=$(payload '{"model":{"id":"x"},"cost":{"total_cost_usd":60}}' | env -u NO_CO
 [[ $out == *$'\e[31m$60.00'* ]]; verdict "no jq: invalid limit falls back to 50" "$(( $? == 0 ))" "$out"
 out=$(payload '{"model":{"id":"x"},"cost":{"total_cost_usd":9.99}}' | env -u NO_COLOR STATUSLINE_JQ=$NOJQ "$SCRIPT")
 [[ $out == *$'\e[32m$9.99'* ]]; verdict "no jq: cost below warn is green" "$(( $? == 0 ))" "$out"
-out=$(nocolor full); balanced=1
-while IFS= read -r line; do
-  [[ $line == *$'\e['* ]] || balanced=0
-  rest=${line##*$'\e[0m'}
-  [[ $rest == *$'\e['* ]] && balanced=0
-done <<<"$out"
-verdict "no jq: colour codes are reset on every line" "$balanced" "$(printf '%s' "$out" | cat -v)"
+colours_reset "no jq: colour codes are reset on every line" "$(nocolor full)"
 
 nocheck  "no jq: git branch"           "$(ws "$repo")" "repo on @$sha"
+
+echo "── both views share the cost code"
+# A threshold must be a plain decimal in both views: 1e1 falls back to 50,
+# so $20 is yellow (over the default warn of 10), not red.
+for v in jq nojq; do
+  if [[ $v == jq ]]; then j=$real_jq_cmd; else j=$NOJQ; fi
+  out=$(payload '{"model":{"id":"x"},"cost":{"total_cost_usd":20}}' \
+        | env -u NO_COLOR STATUSLINE_JQ=$j STATUSLINE_COST_CRIT=1e1 STATUSLINE_GIT_TTL=0 "$SCRIPT")
+  [[ $out == *$'\e[33m$20.00'* ]]; verdict "$v: exponent threshold falls back to the default" "$(( $? == 0 ))" "$out"
+  out=$(payload '{"model":{"id":"x"},"cost":{"total_cost_usd":-2}}' | STATUSLINE_JQ=$j NO_COLOR=1 "$SCRIPT")
+  [[ $out == *'$0.00'* ]]; verdict "$v: negative cost shows \$0.00" "$(( $? == 0 ))" "$out"
+done
+refute "huge cost is dropped, not overflowed" "{$M,\"cost\":{\"total_cost_usd\":1e20}}" '$' "error"
+
+# With jq, the time comes from jq: bash 3.2 (macOS) has no EPOCHSECONDS,
+# and starting date would cost a process on every render.
+mkdir -p "$WORK/date-bin"
+printf '#!/usr/bin/env bash\ntouch "%s/date-ran"\nexec /bin/date "$@"\n' "$WORK" > "$WORK/date-bin/date"
+chmod +x "$WORK/date-bin/date"
+payload "$(ws "$repo")" | PATH="$WORK/date-bin:$PATH" NO_COLOR=1 STATUSLINE_GIT_TTL=60 "$SCRIPT" >/dev/null 2>&1
+[[ ! -e $WORK/date-ran ]]; verdict "a render with jq starts no date process" "$(( $? == 0 ))"
 
 # A jq that is installed but can't run the program (broken install, no regex
 # support, wrong STATUSLINE_JQ) also gets the basic view, not "unreadable input".

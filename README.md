@@ -68,7 +68,7 @@ Set these environment variables in your shell profile:
 | `NO_COLOR` | unset | Turns off ANSI colours |
 | `STATUSLINE_JQ` | `jq` | The jq command to use, for example a full path to `jq.exe` that isn't on `PATH`. Used by the installer too |
 
-The cost is always shown with a decimal point, whatever your locale. Its colour follows the amount shown, rounded to the cent. A threshold that isn't a number falls back to its default.
+The cost is always shown with a decimal point, whatever your locale. Its colour follows the amount shown, rounded to the cent. A threshold must be a plain decimal such as `12.5`; anything else, including `1e1` or a negative number, falls back to its default. A negative cost shows as `$0.00`.
 
 ## Development
 
@@ -76,7 +76,7 @@ The cost is always shown with a decimal point, whatever your locale. Its colour 
 tests/run.sh   # rendering, git, installer and performance tests (budget 100ms; about 6ms on Linux)
 ```
 
-The tests only touch a temporary directory: the git cache and the installer's config directory are redirected there. CI runs `shellcheck` and the tests on Ubuntu, on macOS under the system bash 3.2, and on Windows under Git Bash. So avoid bash 4+ features such as associative arrays and `mapfile`. Starting a process is slow on Windows, so a render only starts `jq` and, when its cache is stale, `git`. The tests cover the basic view by pointing `STATUSLINE_JQ` at a command that doesn't exist. Helpers set variables rather than being called through `$(...)`, which would start a subshell.
+The tests only touch a temporary directory: the git cache and the installer's config directory are redirected there. CI runs `shellcheck` (pinned to v0.11.0, on Linux) and the tests on Ubuntu, on macOS under the system bash 3.2, and on Windows under Git Bash. So avoid bash 4+ features such as associative arrays and `mapfile`. Starting a process is slow on Windows, so a render only starts `jq` and, when its cache is stale, `git`. (The basic view on bash older than 5, such as macOS's 3.2, also starts `date`, since it has no `jq` to tell the time.) The tests cover the basic view by pointing `STATUSLINE_JQ` at a command that doesn't exist. Helpers set variables rather than being called through `$(...)`, which would start a subshell.
 
 The fixtures in `tests/fixtures/` are sanitised copies of a real payload from Claude Code 2.1.3xx. To see what your version sends, point `statusLine.command` at `tee /tmp/sl.json` for a moment.
 
