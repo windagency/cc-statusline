@@ -1,0 +1,6 @@
+# Keep LF everywhere: with core.autocrlf=true (the Git for Windows default)
+# a checkout would otherwise turn the scripts into CRLF, which bash rejects.
+* text=auto eol=lf
+*.sh text eol=lf
+*.json text eol=lf
+*.yml text eol=lf

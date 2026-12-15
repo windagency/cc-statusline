@@ -24,6 +24,15 @@ bad() {
 }
 # verdict <name> <0|1 passed> [output to show on failure]
 verdict() { if (( $2 )); then ok "$1"; else bad "$1" "${3:-}"; fi; }
+skipped=0
+skip() { skipped=$((skipped+1)); printf 'skip %s (%s)\n' "$1" "$2"; }
+
+# Platform quirks. Git Bash on Windows emulates POSIX permissions, and its
+# ln -s copies instead of linking unless Developer Mode is on.
+case ${OSTYPE:-} in msys*|cygwin*|win*) WINDOWS=1 ;; *) WINDOWS=0 ;; esac
+touch "$WORK/.link-target"
+if ln -s "$WORK/.link-target" "$WORK/.link-probe" 2>/dev/null && [[ -L $WORK/.link-probe ]]; then
+  SYMLINKS=1; else SYMLINKS=0; fi
 
 # payload <fixture name | inline JSON>. Fixture epochs are re-anchored to "now"
 # so countdown assertions stay stable over time.
@@ -125,7 +134,7 @@ mkdir -p "$repo/sub" "$WORK/plain"
 git -C "$repo" init -q -b main
 git -C "$repo" -c user.name=test -c user.email=test@example.invalid -c commit.gpgsign=false \
   commit -q --allow-empty -m init
-ws() { printf '{%s,"workspace":{"current_dir":"%s","project_dir":"%s"}}' "$M" "$1" "${2:-$1}"; }
+ws() { jq -nc --arg c "$1" --arg p "${2:-$1}" '{model:{display_name:"x"},workspace:{current_dir:$c,project_dir:$p}}'; }
 
 check  "git: clean branch"        "$(ws "$repo")" "repo on main"
 refute "git: clean has no star"   "$(ws "$repo")" "main*"
@@ -140,15 +149,60 @@ refute "git: TTL 0 skips the cache" "$(ws "$repo")" "main*"
 sha=$(git -C "$repo" rev-parse --short=7 HEAD)
 git -C "$repo" checkout -q --detach
 check  "git: detached HEAD"       "$(ws "$repo")" "on @$sha"
-[[ -z $(find "$XDG_RUNTIME_DIR" -name 'git-*.*') ]]
+[[ -z $(find "$XDG_RUNTIME_DIR" -name 'git*.*') ]]
 verdict "git: cache writes leave no temp files" "$(( $? == 0 ))"
-[[ -n $(find "$XDG_RUNTIME_DIR/claude-statusline-$UID" -maxdepth 0 -perm 700) ]]
-verdict "git: cache dir is private" "$(( $? == 0 ))"
-mkdir -p "$WORK/rt-hijack" "$WORK/elsewhere"
-ln -s "$WORK/elsewhere" "$WORK/rt-hijack/claude-statusline-$UID"
-out=$(payload "$(ws "$repo")" | XDG_RUNTIME_DIR=$WORK/rt-hijack NO_COLOR=1 "$SCRIPT" 2>&1)
-[[ $out == *"on @$sha"* && -z $(find "$WORK/elsewhere" -mindepth 1) ]]
-verdict "git: symlinked cache dir is not used" "$(( $? == 0 ))" "$out"
+# Directories whose names differ only in punctuation share a cache file name.
+for d in "$WORK/col-a" "$WORK/col_a"; do
+  mkdir -p "$d"; git -C "$d" init -q -b "branch-${d##*/}"
+done
+STATUSLINE_GIT_TTL=60 run "$(ws "$WORK/col-a")" >/dev/null
+out=$(STATUSLINE_GIT_TTL=60 run "$(ws "$WORK/col_a")")
+[[ $out == *"on branch-col_a"* ]]
+verdict "git: cache entries of similar paths don't collide" "$(( $? == 0 ))" "$out"
+for f in "$XDG_RUNTIME_DIR/claude-statusline-$UID"/git2-*; do
+  printf '%s\t%s\t%s\n' 'x[$(touch '"$WORK"'/pwned2)]' "$repo" fake > "$f"
+done
+out=$(STATUSLINE_GIT_TTL=60 run "$(ws "$repo")")
+[[ $out == *"on @$sha"* && $out != *fake* && ! -e $WORK/pwned2 ]]
+verdict "git: a corrupt cache file is ignored" "$(( $? == 0 ))" "$out"
+if (( WINDOWS )); then
+  skip "git: cache dir is private" "Windows emulates permissions"
+else
+  [[ -n $(find "$XDG_RUNTIME_DIR/claude-statusline-$UID" -maxdepth 0 -perm 700) ]]
+  verdict "git: cache dir is private" "$(( $? == 0 ))"
+fi
+if (( SYMLINKS )); then
+  mkdir -p "$WORK/rt-hijack" "$WORK/elsewhere"
+  ln -s "$WORK/elsewhere" "$WORK/rt-hijack/claude-statusline-$UID"
+  out=$(payload "$(ws "$repo")" | XDG_RUNTIME_DIR=$WORK/rt-hijack NO_COLOR=1 "$SCRIPT" 2>&1)
+  [[ $out == *"on @$sha"* && -z $(find "$WORK/elsewhere" -mindepth 1) ]]
+  verdict "git: symlinked cache dir is not used" "$(( $? == 0 ))" "$out"
+else
+  skip "git: symlinked cache dir is not used" "no symlink support"
+fi
+if command -v cygpath >/dev/null; then
+  winrepo=$(cygpath -w "$repo")
+  check "git: Windows path to the repo" "$(ws "$winrepo")" "repo on @$sha"
+else
+  skip "git: Windows path to the repo" "needs cygpath (Git Bash)"
+fi
+
+echo "── Windows paths"
+check  "backslash path shows the folder name" "$(ws 'C:\Users\me\proj')" "x │ proj"
+check  "backslash subfolder"                  "$(ws 'C:\Users\me\proj\src\lib' 'C:\Users\me\proj')" "proj/src/lib"
+check  "trailing backslash"                   "$(ws 'C:\Users\me\proj\')" "x │ proj"
+refute "no backslashes in output"             "$(ws 'C:\Users\me\proj\src' 'C:\Users\me\proj')" '\'
+
+echo "── CRLF output from jq (as jq for Windows may print)"
+mkdir -p "$WORK/crlf-bin"
+real_jq=$(command -v jq)
+# A jq that ends every line with CRLF (printf, not sed: BSD sed has no \r).
+printf '#!/usr/bin/env bash\n"%s" "$@" | while IFS= read -r l; do printf "%%s\\r\\n" "$l"; done\n' \
+  "$real_jq" > "$WORK/crlf-bin/jq"
+chmod +x "$WORK/crlf-bin/jq"
+out=$(payload full | PATH="$WORK/crlf-bin:$PATH" NO_COLOR=1 STATUSLINE_GIT_TTL=0 "$SCRIPT" 2>&1)
+[[ $out != *$'\r'* && $out == *'$64.64'* && $out == *"Opus 5.5 · medium"* ]]
+verdict "CRLF from jq is ignored" "$(( $? == 0 ))" "$(printf '%s' "$out" | cat -v)"
 
 echo "── #13 colours"
 out=$(run_color full); balanced=1
@@ -160,8 +214,10 @@ done <<<"$out"
 verdict "colour codes are reset on every line" "$balanced" "$(printf '%s' "$out" | cat -v)"
 
 echo "── #2-#4 installer"
-inst() { CLAUDE_CONFIG_DIR=$1 "$INSTALL" "${@:2}" 2>&1; }
-cmd_of() { jq -r '.statusLine.command // empty' "$1/settings.json"; }
+# INST_MODE picks the install mode (link or direct); empty means the platform default.
+inst() { CLAUDE_CONFIG_DIR=$1 CC_STATUSLINE_INSTALL_MODE=${INST_MODE-link} "$INSTALL" "${@:2}" 2>&1; }
+cmd_of() { jq -r '.statusLine.command // empty' "$1/settings.json" | tr -d '\r'; }
+backups() { find "$1" -name '*.bak-*' | wc -l; }
 
 c=$WORK/cfg-typo; mkdir -p "$c"; echo '{"theme":"dark"}' > "$c/settings.json"
 out=$(inst "$c" --uninstal); rc=$?
@@ -170,34 +226,8 @@ verdict "install: unknown option exits 2" "$(( rc == 2 ))" "$out"
 out=$(inst "$c" --help); rc=$?
 [[ $rc == 0 && $out == *--uninstall* && -z $(cmd_of "$c") ]]; verdict "install: --help only prints usage" "$(( $? == 0 ))" "$out"
 out=$(inst "$c" --uninstall extra); verdict "install: extra argument exits 2" "$(( $? == 2 ))" "$out"
-
-c=$WORK/cfg-fresh; mkdir -p "$c"; echo '{"theme":"dark"}' > "$c/settings.json"
-out=$(inst "$c")
-[[ $(cmd_of "$c") == "$c/statusline.sh" && $(readlink "$c/statusline.sh") == "$SCRIPT" \
-   && $(jq -r .theme "$c/settings.json") == dark ]]
-verdict "install: links script and sets statusLine, keeps other keys" "$(( $? == 0 ))" "$out"
-backups() { find "$1" -name '*.bak-*' | wc -l; }
-before=$(backups "$c")
-inst "$c" >/dev/null
-verdict "install: re-running makes no new backup" "$(( $(backups "$c") == before ))"
-out=$(inst "$c" --uninstall)
-[[ -z $(cmd_of "$c") && ! -e $c/statusline.sh && $(jq -r .theme "$c/settings.json") == dark ]]
-verdict "uninstall: removes statusLine and link, keeps other keys" "$(( $? == 0 ))" "$out"
-
-c=$WORK/cfg-link; mkdir -p "$c" "$WORK/dotfiles"
-echo '{}' > "$WORK/dotfiles/settings.json"; chmod 644 "$WORK/dotfiles/settings.json"
-ln -s "$WORK/dotfiles/settings.json" "$c/settings.json"
-out=$(inst "$c")
-[[ -L $c/settings.json && $(jq -r '.statusLine.command' "$WORK/dotfiles/settings.json") == "$c/statusline.sh" ]]
-verdict "install: symlinked settings.json stays a symlink" "$(( $? == 0 ))" "$out"
-[[ -n $(find "$WORK/dotfiles/settings.json" -perm 644) ]]
-verdict "install: settings.json keeps its permissions" "$(( $? == 0 ))"
-
-c=$WORK/cfg-own; mkdir -p "$c"; echo '{}' > "$c/settings.json"; echo mine > "$c/statusline.sh"
-out=$(inst "$c")
-bak=$(find "$c" -name 'statusline.sh.bak-*' | head -1)
-[[ -n $bak && $(cat "$bak") == mine && -L $c/statusline.sh ]]
-verdict "install: backs up a user's own script before linking" "$(( $? == 0 ))" "$out"
+out=$(INST_MODE=copy inst "$c"); rc=$?
+[[ $rc == 2 && -z $(cmd_of "$c") ]]; verdict "install: invalid mode exits 2 and changes nothing" "$(( $? == 0 ))" "$out"
 
 c=$WORK/cfg-other; mkdir -p "$c"
 echo '{"statusLine":{"type":"command","command":"/opt/other.sh"}}' > "$c/settings.json"
@@ -205,9 +235,81 @@ echo mine > "$c/statusline.sh"
 out=$(inst "$c" --uninstall)
 [[ $(cmd_of "$c") == /opt/other.sh && $(cat "$c/statusline.sh") == mine ]]
 verdict "uninstall: leaves someone else's statusline alone" "$(( $? == 0 ))" "$out"
-out=$(inst "$c")
+out=$(INST_MODE=direct inst "$c")
 [[ $out == *"Replacing statusLine command '/opt/other.sh'"* ]]
 verdict "install: warns when replacing another statusLine" "$(( $? == 0 ))" "$out"
+
+echo "── installer, direct mode (the Windows default)"
+win_script=$SCRIPT
+command -v cygpath >/dev/null && win_script=$(cygpath -m "$SCRIPT")
+c=$WORK/cfg-direct; mkdir -p "$c"; echo '{"theme":"dark"}' > "$c/settings.json"
+out=$(INST_MODE=direct inst "$c")
+[[ $(cmd_of "$c") == "bash '$win_script'" && ! -e $c/statusline.sh && ! -L $c/statusline.sh \
+   && $(jq -r .theme "$c/settings.json") == dark ]]
+verdict "direct: settings.json runs the repo script with bash, no link" "$(( $? == 0 ))" "$out"
+out=$(payload full | bash -c "$(cmd_of "$c")" 2>&1)
+[[ $out == *'$64.64'* ]]; verdict "direct: the configured command renders" "$(( $? == 0 ))" "$out"
+before=$(backups "$c")
+INST_MODE=direct inst "$c" >/dev/null
+verdict "direct: re-running makes no new backup" "$(( $(backups "$c") == before ))"
+out=$(INST_MODE=link inst "$c" --uninstall)
+[[ -z $(cmd_of "$c") ]]; verdict "uninstall in link mode removes a direct install" "$(( $? == 0 ))" "$out"
+INST_MODE=direct inst "$c" >/dev/null
+odd="$WORK/it's a \$repo dir"; mkdir -p "$odd/cfg"; cp "$SCRIPT" "$INSTALL" "$odd/"
+echo '{}' > "$odd/cfg/settings.json"
+CLAUDE_CONFIG_DIR="$odd/cfg" CC_STATUSLINE_INSTALL_MODE=direct "$odd/install.sh" >/dev/null 2>&1
+out=$(payload "{$M}" | NO_COLOR=1 bash -c "$(cmd_of "$odd/cfg")" 2>&1)
+[[ ${out%%$'\n'*} == x ]]
+verdict "direct: repo path with spaces, quotes and \$ still runs" "$(( $? == 0 ))" "$(cmd_of "$odd/cfg"): $out"
+out=$(INST_MODE=direct inst "$c" --uninstall)
+[[ -z $(cmd_of "$c") && $(jq -r .theme "$c/settings.json") == dark ]]
+verdict "direct: uninstall removes statusLine, keeps other keys" "$(( $? == 0 ))" "$out"
+
+c=$WORK/cfg-default; mkdir -p "$c"; echo '{}' > "$c/settings.json"
+out=$(INST_MODE='' inst "$c")
+if (( WINDOWS )); then
+  [[ $(cmd_of "$c") == bash* && ! -L $c/statusline.sh ]]
+  verdict "default mode on Windows is direct" "$(( $? == 0 ))" "$out"
+else
+  [[ $(cmd_of "$c") == "$c/statusline.sh" && -L $c/statusline.sh ]]
+  verdict "default mode on Linux/macOS is link" "$(( $? == 0 ))" "$out"
+fi
+
+echo "── installer, link mode"
+if (( ! SYMLINKS )); then
+  skip "installer link-mode tests" "no symlink support"
+else
+  c=$WORK/cfg-fresh; mkdir -p "$c"; echo '{"theme":"dark"}' > "$c/settings.json"
+  out=$(inst "$c")
+  [[ $(cmd_of "$c") == "$c/statusline.sh" && $(readlink "$c/statusline.sh") == "$SCRIPT" \
+     && $(jq -r .theme "$c/settings.json") == dark ]]
+  verdict "install: links script and sets statusLine, keeps other keys" "$(( $? == 0 ))" "$out"
+  before=$(backups "$c")
+  inst "$c" >/dev/null
+  verdict "install: re-running makes no new backup" "$(( $(backups "$c") == before ))"
+  out=$(inst "$c" --uninstall)
+  [[ -z $(cmd_of "$c") && ! -e $c/statusline.sh && $(jq -r .theme "$c/settings.json") == dark ]]
+  verdict "uninstall: removes statusLine and link, keeps other keys" "$(( $? == 0 ))" "$out"
+
+  c=$WORK/cfg-link; mkdir -p "$c" "$WORK/dotfiles"
+  echo '{}' > "$WORK/dotfiles/settings.json"; chmod 644 "$WORK/dotfiles/settings.json"
+  ln -s "$WORK/dotfiles/settings.json" "$c/settings.json"
+  out=$(inst "$c")
+  [[ -L $c/settings.json && $(jq -r '.statusLine.command' "$WORK/dotfiles/settings.json") == "$c/statusline.sh" ]]
+  verdict "install: symlinked settings.json stays a symlink" "$(( $? == 0 ))" "$out"
+  if (( WINDOWS )); then
+    skip "install: settings.json keeps its permissions" "Windows emulates permissions"
+  else
+    [[ -n $(find "$WORK/dotfiles/settings.json" -perm 644) ]]
+    verdict "install: settings.json keeps its permissions" "$(( $? == 0 ))"
+  fi
+
+  c=$WORK/cfg-own; mkdir -p "$c"; echo '{}' > "$c/settings.json"; echo mine > "$c/statusline.sh"
+  out=$(inst "$c")
+  bak=$(find "$c" -name 'statusline.sh.bak-*' | head -1)
+  [[ -n $bak && $(cat "$bak") == mine && -L $c/statusline.sh ]]
+  verdict "install: backs up a user's own script before linking" "$(( $? == 0 ))" "$out"
+fi
 
 echo "── #12 performance"
 # Time only statusline.sh: the payload is prepared once, outside the loop.
@@ -220,5 +322,5 @@ total_ms=$(( 10#${secs//[.,]/} ))
 avg=$(( total_ms / 10 ))
 verdict "perf avg ${avg}ms (budget 100ms)" "$(( avg < 100 ))"
 
-echo "── $pass passed, $fail failed"
+echo "── $pass passed, $fail failed, $skipped skipped"
 (( fail == 0 ))
