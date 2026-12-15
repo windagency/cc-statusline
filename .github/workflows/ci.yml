@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      # This repository uses SHA-256 object IDs, which actions/checkout can't
+      # fetch (it initialises a SHA-1 repository). The repo is public, so a
+      # plain shallow fetch of the triggering ref needs no credentials.
+      - name: Check out
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
+          git fetch -q --depth=1 origin "$GITHUB_REF"
+          git checkout -q FETCH_HEAD
+          git log -1 --format='Checked out %H'
+
+      - name: Install dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q jq shellcheck locales
+          sudo locale-gen de_DE.UTF-8 fr_FR.UTF-8
+
+      - name: Install dependencies (macOS), test under the system bash 3.2
+        if: runner.os == 'macOS'
+        run: |
+          brew install jq shellcheck
+          mkdir -p "$RUNNER_TEMP/bash32"
+          ln -s /bin/bash "$RUNNER_TEMP/bash32/bash"
+          echo "$RUNNER_TEMP/bash32" >> "$GITHUB_PATH"
+
+      - run: bash --version | head -1
+
+      # Warnings and errors fail the build; style notes (e.g. SC2016 on the
+      # single-quoted jq programs) don't.
+      - name: Lint
+        run: shellcheck --severity=warning statusline.sh install.sh tests/run.sh
+
+      - name: Test
+        run: tests/run.sh

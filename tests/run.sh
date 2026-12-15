@@ -1,13 +1,34 @@
 #!/usr/bin/env bash
-# Fixture-based tests for statusline.sh. Usage: tests/run.sh
-set -u
-cd "$(dirname "$0")/.."
+# Tests for statusline.sh and install.sh. Usage: tests/run.sh
+# Bash 3.2 compatible, like the scripts under test. Touches nothing outside a
+# temporary directory: git cache and installer config are redirected there.
+# The tests read the status of [[ ]] conditions on purpose (verdict "$(( $? == 0 ))").
+# shellcheck disable=SC2319
 
-SCRIPT=./statusline.sh
+set -u
+cd "$(dirname "$0")/.." || exit 1
+ROOT=$PWD
+SCRIPT=$ROOT/statusline.sh
+INSTALL=$ROOT/install.sh
 pass=0 fail=0
 
-# Re-anchor epoch fields to "now" so countdown assertions stay stable over time.
-fixture() {
+WORK=$(mktemp -d)
+trap 'rm -rf "$WORK"' EXIT
+export XDG_RUNTIME_DIR=$WORK/runtime
+mkdir -p "$XDG_RUNTIME_DIR"
+
+ok()  { pass=$((pass+1)); printf 'ok   %s\n' "$1"; }
+bad() {
+  fail=$((fail+1)); printf 'FAIL %s\n' "$1"
+  if [[ -n ${2:-} ]]; then printf -- '---\n%s\n---\n' "$2"; fi
+}
+# verdict <name> <0|1 passed> [output to show on failure]
+verdict() { if (( $2 )); then ok "$1"; else bad "$1" "${3:-}"; fi; }
+
+# payload <fixture name | inline JSON>. Fixture epochs are re-anchored to "now"
+# so countdown assertions stay stable over time.
+payload() {
+  if [[ $1 == '{'* ]]; then printf '%s' "$1"; return; fi
   jq --argjson now "$(date +%s)" '
     if .prompt_cache.expires_at? then .prompt_cache.expires_at = $now + 2850 else . end
     | if .rate_limits.five_hour? then .rate_limits.five_hour.resets_at = $now + 8010 else . end
@@ -15,52 +36,189 @@ fixture() {
   ' "tests/fixtures/$1.json"
 }
 
-run() { fixture "$1" | NO_COLOR=1 STATUSLINE_GIT_TTL=0 "$SCRIPT"; }
+# stderr is folded in, so any bash error message makes assertions visible.
+run()       { payload "$1" | NO_COLOR=1 STATUSLINE_GIT_TTL=${STATUSLINE_GIT_TTL:-0} "$SCRIPT" 2>&1; }
+run_color() { payload "$1" | env -u NO_COLOR STATUSLINE_GIT_TTL=0 "$SCRIPT" 2>&1; }
 
-check() {  # check <name> <fixture> <expected substring>...
-  local name=$1 fx=$2; shift 2
-  local out; out=$(run "$fx"); local rc=$?
-  local ok=1 miss=''
+check() {  # check <name> <fixture|json> <expected substring>...
+  local name=$1 fx=$2 out rc ok=1 miss='' want; shift 2
+  out=$(run "$fx"); rc=$?
   (( rc == 0 )) || { ok=0; miss+=" [exit $rc]"; }
   for want in "$@"; do
     [[ $out == *"$want"* ]] || { ok=0; miss+=" [missing: $want]"; }
   done
-  if (( ok )); then pass=$((pass+1)); printf 'ok   %s\n' "$name"
-  else fail=$((fail+1)); printf 'FAIL %s%s\n---\n%s\n---\n' "$name" "$miss" "$out"; fi
+  verdict "$name$miss" "$ok" "$out"
 }
 
-refute() {  # refute <name> <fixture> <forbidden substring>...
-  local name=$1 fx=$2; shift 2
-  local out; out=$(run "$fx") ok=1 hit=''
-  for bad in "$@"; do [[ $out == *"$bad"* ]] && { ok=0; hit+=" [found: $bad]"; }; done
-  if (( ok )); then pass=$((pass+1)); printf 'ok   %s\n' "$name"
-  else fail=$((fail+1)); printf 'FAIL %s%s\n' "$name" "$hit"; fi
+refute() {  # refute <name> <fixture|json> <forbidden substring>...
+  local name=$1 fx=$2 out ok=1 hit='' no; shift 2
+  out=$(run "$fx")
+  for no in "$@"; do [[ $out == *"$no"* ]] && { ok=0; hit+=" [found: $no]"; }; done
+  verdict "$name$hit" "$ok" "$out"
 }
 
-check "full: identity line"      full "Opus 5.5" "medium" "think" "demo-project" "“Demo session”" "v2.1.334"
-check "full: context"            full "ctx ▰▰▱▱▱▱▱▱▱▱ 16%" "161k/1M"
-check "full: warm cache"         full "● cache 47m left" "ttl 1h" "hit 98%"
-check "full: cost and time"      full '$64.64' "⏱ 2d22h" "(api 1h15m)" "+180 -2"
-check "full: plan limits"        full "5h ▱▱▱▱▱ 5% ↻2h13m" "7d ▰▰▱▱▱ 35% ↻3d14h"
+M='"model":{"display_name":"x"}'
 
-check "danger: context alarm"    danger "92%" "183k/200k" ">200k" "⚡fast"
-check "danger: cold cache"       danger "○ cache cold" "re-cache 161k"
-check "danger: cost rounding"    danger '$73.46'
-refute "danger: no plan limits"  danger "5h " "7d "
-refute "danger: no session name" danger "“"
-
-check "minimal: degrades"        minimal "Sonnet 5.5" "ctx ▱▱▱▱▱▱▱▱▱▱ –" '$0.00' "⏱ 1s"
+echo "── rendering"
+check  "full: identity line"      full "Opus 5.5" "medium" "think" "demo-project" '“Demo session”' "v2.1.334"
+check  "full: context"            full "ctx ▰▰▱▱▱▱▱▱▱▱ 16%" "161k/1M"
+check  "full: warm cache"         full "● cache 47m left" "ttl 1h" "hit 98%"
+check  "full: cost and time"      full '$64.64' "⏱ 2d22h" "(api 1h15m)" "+180 -2"
+check  "full: plan limits"        full "5h ▱▱▱▱▱ 5% ↻2h13m" "7d ▰▰▱▱▱ 35% ↻3d14h"
+check  "danger: context alarm"    danger "92%" "183k/200k" ">200k" "⚡fast"
+check  "danger: cold cache"       danger "○ cache cold" "re-cache 161k"
+check  "danger: cost rounding"    danger '$73.46'
+refute "danger: no plan limits"   danger "5h " "7d "
+refute "danger: no session name"  danger '“'
+check  "minimal: degrades"        minimal "Sonnet 5.5" "ctx ▱▱▱▱▱▱▱▱▱▱ –" '$0.00' "⏱ 1s"
 refute "minimal: no cache/limits" minimal "cache" "5h " "null"
 
 out=$(printf 'not json' | NO_COLOR=1 "$SCRIPT"); rc=$?
-if (( rc == 0 )) && [[ $out == "statusline: unreadable input" ]]; then pass=$((pass+1)); echo "ok   garbage input exits 0"
-else fail=$((fail+1)); echo "FAIL garbage input (rc=$rc out=$out)"; fi
+verdict "garbage input exits 0" "$(( rc == 0 ))" "$out"
+[[ $out == "statusline: unreadable input" ]]; verdict "garbage input message" "$(( $? == 0 ))" "$out"
 
-# Performance: the statusline runs on every update, keep it cheap.
-start=$(date +%s%N); for _ in 1 2 3 4 5 6 7 8 9 10; do run full >/dev/null; done; end=$(date +%s%N)
-avg=$(( (end - start) / 10000000 ))
-if (( avg < 100 )); then pass=$((pass+1)); echo "ok   perf avg ${avg}ms"
-else fail=$((fail+1)); echo "FAIL perf avg ${avg}ms (>100ms)"; fi
+echo "── #1 cost in decimal-comma locales"
+LC_ALL=de_DE.UTF-8 check "cost ignores de_DE locale" full '$64.64'
+LC_ALL=fr_FR.UTF-8 check "cost ignores fr_FR locale" danger '$73.46'
+check "cost rounds up to the cent" "{$M,\"cost\":{\"total_cost_usd\":9.999}}" '$10.00'
+out=$(run_color "{$M,\"cost\":{\"total_cost_usd\":9.99}}")
+[[ $out == *$'\e[32m$9.99'* ]]; verdict "cost below warn is green" "$(( $? == 0 ))" "$out"
+out=$(run_color "{$M,\"cost\":{\"total_cost_usd\":9.999}}")
+[[ $out == *$'\e[33m$10.00'* ]]; verdict "colour matches the rounded amount shown" "$(( $? == 0 ))" "$out"
+out=$(payload "{$M,\"cost\":{\"total_cost_usd\":2}}" | env -u NO_COLOR STATUSLINE_COST_WARN=1 "$SCRIPT")
+[[ $out == *$'\e[33m$2.00'* ]]; verdict "custom warn threshold is yellow" "$(( $? == 0 ))" "$out"
+out=$(payload "{$M,\"cost\":{\"total_cost_usd\":60}}" | env -u NO_COLOR STATUSLINE_COST_CRIT=bogus "$SCRIPT")
+[[ $out == *$'\e[31m$60.00'* ]]; verdict "invalid crit threshold falls back to 50" "$(( $? == 0 ))" "$out"
+
+echo "── #5 malformed numbers"
+check  "string percentage is ignored"  "{$M,\"context_window\":{\"used_percentage\":\"abc\"}}" "ctx ▱▱▱▱▱▱▱▱▱▱ –"
+refute "string percentage: no errors"  "{$M,\"context_window\":{\"used_percentage\":\"abc\"}}" "abc" "unbound" "error"
+check  "exponent percentage"           "{$M,\"rate_limits\":{\"five_hour\":{\"used_percentage\":\"12.5e1\"}}}" "5h ▰▰▰▰▰ 125%"
+check  "numeric string percentage"     "{$M,\"context_window\":{\"used_percentage\":\"42\"}}" "42%"
+check  "negative percentage clamps"    "{$M,\"context_window\":{\"used_percentage\":-5}}" "ctx ▱▱▱▱▱▱▱▱▱▱ 0%"
+check  "string cost"                   "{$M,\"cost\":{\"total_cost_usd\":\"1.5\",\"total_duration_ms\":\"x\"}}" '$1.50'
+inj="a[\$(touch $WORK/pwned)]"
+run "{$M,\"context_window\":{\"used_percentage\":\"$inj\"}}" >/dev/null
+[[ ! -e $WORK/pwned ]]; verdict "percentage cannot run commands" "$(( $? == 0 ))"
+
+echo "── #6 cache countdown"
+check  "warm cache without expiry"     "{$M,\"prompt_cache\":{\"warm\":true}}" "● cache"
+refute "warm cache without expiry: no 'left'" "{$M,\"prompt_cache\":{\"warm\":true}}" "left"
+
+echo "── #7 token sizes"
+check  "999.6k rounds to 1M"   "{$M,\"context_window\":{\"used_percentage\":1,\"context_window_size\":999600}}" "/1M"
+refute "999.6k is not 1000k"   "{$M,\"context_window\":{\"used_percentage\":1,\"context_window_size\":999600}}" "1000k"
+check  "1.95M floors to 1.9M"  "{$M,\"context_window\":{\"used_percentage\":1,\"context_window_size\":1950000}}" "/1.9M"
+check  "999.4k stays 999k"     "{$M,\"context_window\":{\"used_percentage\":1,\"context_window_size\":999400}}" "/999k"
+
+echo "── #8 no workspace"
+out=$(run "{$M}")
+[[ ${out%%$'\n'*} == x ]]; verdict "no trailing separator without workspace" "$(( $? == 0 ))" "$out"
+
+echo "── control characters"
+out=$(run "{$M,\"session_name\":\"a\\u001b[31mb\"}")
+[[ $out != *$'\e'* && $out == *'“a[31mb”'* ]]; verdict "escape sequences stripped from session name" "$(( $? == 0 ))" "$out"
+
+echo "── #9/#10 git"
+repo=$WORK/repo
+mkdir -p "$repo/sub" "$WORK/plain"
+git -C "$repo" init -q -b main
+git -C "$repo" -c user.name=test -c user.email=test@example.invalid -c commit.gpgsign=false \
+  commit -q --allow-empty -m init
+ws() { printf '{%s,"workspace":{"current_dir":"%s","project_dir":"%s"}}' "$M" "$1" "${2:-$1}"; }
+
+check  "git: clean branch"        "$(ws "$repo")" "repo on main"
+refute "git: clean has no star"   "$(ws "$repo")" "main*"
+check  "git: subdirectory"        "$(ws "$repo/sub" "$repo")" "repo/sub on main"
+refute "git: not a repo"          "$(ws "$WORK/plain")" " on "
+touch "$repo/new-file"
+check  "git: dirty"               "$(ws "$repo")" "on main*"
+STATUSLINE_GIT_TTL=60 run "$(ws "$repo")" >/dev/null   # prime the cache while dirty
+rm "$repo/new-file"
+STATUSLINE_GIT_TTL=60 check "git: cache is reused within TTL" "$(ws "$repo")" "on main*"
+refute "git: TTL 0 skips the cache" "$(ws "$repo")" "main*"
+sha=$(git -C "$repo" rev-parse --short=7 HEAD)
+git -C "$repo" checkout -q --detach
+check  "git: detached HEAD"       "$(ws "$repo")" "on @$sha"
+[[ -z $(find "$XDG_RUNTIME_DIR" -name 'git-*.*') ]]
+verdict "git: cache writes leave no temp files" "$(( $? == 0 ))"
+[[ -n $(find "$XDG_RUNTIME_DIR/claude-statusline-$UID" -maxdepth 0 -perm 700) ]]
+verdict "git: cache dir is private" "$(( $? == 0 ))"
+mkdir -p "$WORK/rt-hijack" "$WORK/elsewhere"
+ln -s "$WORK/elsewhere" "$WORK/rt-hijack/claude-statusline-$UID"
+out=$(payload "$(ws "$repo")" | XDG_RUNTIME_DIR=$WORK/rt-hijack NO_COLOR=1 "$SCRIPT" 2>&1)
+[[ $out == *"on @$sha"* && -z $(find "$WORK/elsewhere" -mindepth 1) ]]
+verdict "git: symlinked cache dir is not used" "$(( $? == 0 ))" "$out"
+
+echo "── #13 colours"
+out=$(run_color full); balanced=1
+while IFS= read -r line; do
+  [[ $line == *$'\e['* ]] || balanced=0                 # colour is actually on
+  rest=${line##*$'\e[0m'}
+  [[ $rest == *$'\e['* ]] && balanced=0                 # nothing left open after the last reset
+done <<<"$out"
+verdict "colour codes are reset on every line" "$balanced" "$(printf '%s' "$out" | cat -v)"
+
+echo "── #2-#4 installer"
+inst() { CLAUDE_CONFIG_DIR=$1 "$INSTALL" "${@:2}" 2>&1; }
+cmd_of() { jq -r '.statusLine.command // empty' "$1/settings.json"; }
+
+c=$WORK/cfg-typo; mkdir -p "$c"; echo '{"theme":"dark"}' > "$c/settings.json"
+out=$(inst "$c" --uninstal); rc=$?
+verdict "install: unknown option exits 2" "$(( rc == 2 ))" "$out"
+[[ -z $(cmd_of "$c") && ! -e $c/statusline.sh ]]; verdict "install: unknown option changes nothing" "$(( $? == 0 ))" "$out"
+out=$(inst "$c" --help); rc=$?
+[[ $rc == 0 && $out == *--uninstall* && -z $(cmd_of "$c") ]]; verdict "install: --help only prints usage" "$(( $? == 0 ))" "$out"
+out=$(inst "$c" --uninstall extra); verdict "install: extra argument exits 2" "$(( $? == 2 ))" "$out"
+
+c=$WORK/cfg-fresh; mkdir -p "$c"; echo '{"theme":"dark"}' > "$c/settings.json"
+out=$(inst "$c")
+[[ $(cmd_of "$c") == "$c/statusline.sh" && $(readlink "$c/statusline.sh") == "$SCRIPT" \
+   && $(jq -r .theme "$c/settings.json") == dark ]]
+verdict "install: links script and sets statusLine, keeps other keys" "$(( $? == 0 ))" "$out"
+backups() { find "$1" -name '*.bak-*' | wc -l; }
+before=$(backups "$c")
+inst "$c" >/dev/null
+verdict "install: re-running makes no new backup" "$(( $(backups "$c") == before ))"
+out=$(inst "$c" --uninstall)
+[[ -z $(cmd_of "$c") && ! -e $c/statusline.sh && $(jq -r .theme "$c/settings.json") == dark ]]
+verdict "uninstall: removes statusLine and link, keeps other keys" "$(( $? == 0 ))" "$out"
+
+c=$WORK/cfg-link; mkdir -p "$c" "$WORK/dotfiles"
+echo '{}' > "$WORK/dotfiles/settings.json"; chmod 644 "$WORK/dotfiles/settings.json"
+ln -s "$WORK/dotfiles/settings.json" "$c/settings.json"
+out=$(inst "$c")
+[[ -L $c/settings.json && $(jq -r '.statusLine.command' "$WORK/dotfiles/settings.json") == "$c/statusline.sh" ]]
+verdict "install: symlinked settings.json stays a symlink" "$(( $? == 0 ))" "$out"
+[[ -n $(find "$WORK/dotfiles/settings.json" -perm 644) ]]
+verdict "install: settings.json keeps its permissions" "$(( $? == 0 ))"
+
+c=$WORK/cfg-own; mkdir -p "$c"; echo '{}' > "$c/settings.json"; echo mine > "$c/statusline.sh"
+out=$(inst "$c")
+bak=$(find "$c" -name 'statusline.sh.bak-*' | head -1)
+[[ -n $bak && $(cat "$bak") == mine && -L $c/statusline.sh ]]
+verdict "install: backs up a user's own script before linking" "$(( $? == 0 ))" "$out"
+
+c=$WORK/cfg-other; mkdir -p "$c"
+echo '{"statusLine":{"type":"command","command":"/opt/other.sh"}}' > "$c/settings.json"
+echo mine > "$c/statusline.sh"
+out=$(inst "$c" --uninstall)
+[[ $(cmd_of "$c") == /opt/other.sh && $(cat "$c/statusline.sh") == mine ]]
+verdict "uninstall: leaves someone else's statusline alone" "$(( $? == 0 ))" "$out"
+out=$(inst "$c")
+[[ $out == *"Replacing statusLine command '/opt/other.sh'"* ]]
+verdict "install: warns when replacing another statusLine" "$(( $? == 0 ))" "$out"
+
+echo "── #12 performance"
+# Time only statusline.sh: the payload is prepared once, outside the loop.
+body=$(payload full)
+TIMEFORMAT=%3R
+secs=$( { time (for _ in 1 2 3 4 5 6 7 8 9 10; do
+  NO_COLOR=1 STATUSLINE_GIT_TTL=0 "$SCRIPT" <<<"$body" >/dev/null
+done) ; } 2>&1 )
+total_ms=$(( 10#${secs//[.,]/} ))
+avg=$(( total_ms / 10 ))
+verdict "perf avg ${avg}ms (budget 100ms)" "$(( avg < 100 ))"
 
 echo "── $pass passed, $fail failed"
 (( fail == 0 ))
