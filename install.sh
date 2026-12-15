@@ -3,9 +3,11 @@
 #   ./install.sh               symlink ~/.claude/statusline.sh -> this repo, wire settings.json
 #   ./install.sh --uninstall   undo both, leaving anything that isn't ours alone
 #   ./install.sh --help        show this help
+# On Windows (Git Bash) there is no link: settings.json runs this repo's
+# script directly with `bash`. Force a mode with CC_STATUSLINE_INSTALL_MODE.
 set -euo pipefail
 
-usage() { sed -n '2,5s/^# \{0,1\}//p' "$0"; }
+usage() { sed -n '2,7s/^# \{0,1\}//p' "$0"; }
 
 action=install
 case ${1:-} in
@@ -23,7 +25,23 @@ SETTINGS=$CLAUDE_DIR/settings.json
 TARGET=$CLAUDE_DIR/statusline.sh
 STAMP=$(date +%Y%m%d%H%M%S)
 
-command -v jq >/dev/null || { echo "jq is required (brew install jq / apt install jq)" >&2; exit 1; }
+# link: ~/.claude/statusline.sh -> repo (Linux, macOS, WSL).
+# direct: settings.json runs `bash "<repo>/statusline.sh"` (Windows, where
+# Git Bash's ln -s silently copies unless Developer Mode is on).
+case ${CC_STATUSLINE_INSTALL_MODE:-} in
+  link|direct) MODE=$CC_STATUSLINE_INSTALL_MODE ;;
+  '') case ${OSTYPE:-} in msys*|cygwin*|win*) MODE='direct' ;; *) MODE='link' ;; esac ;;
+  *) echo "CC_STATUSLINE_INSTALL_MODE must be link or direct" >&2; exit 2 ;;
+esac
+# Claude Code wants forward-slash Windows paths (C:/Users/...). Single-quote
+# the path so spaces, $ or quotes in it reach bash unchanged.
+win_source=$SOURCE
+command -v cygpath >/dev/null && win_source=$(cygpath -m "$SOURCE")
+q="'\\''"
+DIRECT_COMMAND="bash '${win_source//\'/$q}'"
+if [[ $MODE == direct ]]; then COMMAND=$DIRECT_COMMAND; else COMMAND=$TARGET; fi
+
+command -v jq >/dev/null || { echo "jq is required (brew install jq / apt install jq / winget install jqlang.jq)" >&2; exit 1; }
 mkdir -p "$CLAUDE_DIR"
 [[ -f $SETTINGS ]] || echo '{}' > "$SETTINGS"
 jq empty "$SETTINGS" || { echo "$SETTINGS is not valid JSON, aborting" >&2; exit 1; }
@@ -45,9 +63,12 @@ update_settings() {
 is_our_link() { [[ -L $TARGET && $(readlink "$TARGET") == "$SOURCE" ]]; }
 
 current=$(jq -r '.statusLine.command // empty' "$SETTINGS")
+current=${current%$'\r'}   # jq for Windows may print CRLF
+# Either mode's command counts as ours, so uninstall works whichever mode installed.
+is_ours_cmd() { [[ $1 == "$TARGET" || $1 == "$DIRECT_COMMAND" ]]; }
 
 if [[ $action == uninstall ]]; then
-  if [[ $current == "$TARGET" ]]; then
+  if [[ -n $current ]] && is_ours_cmd "$current"; then
     update_settings 'del(.statusLine)'
   elif [[ -n $current ]]; then
     echo "Kept statusLine: it runs '$current', not this statusline"
@@ -61,20 +82,23 @@ if [[ $action == uninstall ]]; then
   exit 0
 fi
 
-# Never overwrite a real script the user keeps at the target path.
-if [[ -e $TARGET && ! -L $TARGET ]]; then
-  mv "$TARGET" "$TARGET.bak-$STAMP"
-  echo "Moved your existing $TARGET to $TARGET.bak-$STAMP"
-elif [[ -L $TARGET ]] && ! is_our_link; then
-  echo "Replacing link $TARGET -> $(readlink "$TARGET")"
-fi
-
-if [[ -n $current && $current != "$TARGET" ]]; then
+if [[ -n $current ]] && ! is_ours_cmd "$current"; then
   echo "Replacing statusLine command '$current' (kept in the settings backup)"
 fi
 
-chmod +x "$SOURCE"
-ln -sfn "$SOURCE" "$TARGET"
-echo "Installed: $TARGET -> $SOURCE"
-update_settings --arg cmd "$TARGET" '.statusLine = {type: "command", command: $cmd, padding: 0}'
+if [[ $MODE == link ]]; then
+  # Never overwrite a real script the user keeps at the target path.
+  if [[ -e $TARGET && ! -L $TARGET ]]; then
+    mv "$TARGET" "$TARGET.bak-$STAMP"
+    echo "Moved your existing $TARGET to $TARGET.bak-$STAMP"
+  elif [[ -L $TARGET ]] && ! is_our_link; then
+    echo "Replacing link $TARGET -> $(readlink "$TARGET")"
+  fi
+  chmod +x "$SOURCE"
+  ln -sfn "$SOURCE" "$TARGET"
+  echo "Installed: $TARGET -> $SOURCE"
+else
+  echo "Installed: settings.json runs $COMMAND"
+fi
+update_settings --arg cmd "$COMMAND" '.statusLine = {type: "command", command: $cmd, padding: 0}'
 echo "Active in all sessions on their next render; no restart needed."

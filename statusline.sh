@@ -2,7 +2,10 @@
 # Claude Code statusline: model, context, cache, cost and plan limits at a glance.
 # Reads the session JSON on stdin, prints up to 3 lines. Must stay fast (budget
 # 100ms, enforced by tests/run.sh) and must never fail: any missing or malformed
-# field is simply omitted. Keep it bash 3.2 compatible (macOS /bin/bash).
+# field is simply omitted. Keep it bash 3.2 compatible (macOS /bin/bash) and
+# runnable under Git Bash on Windows, where every process start is expensive:
+# a render starts only jq and, when the cache is stale, git. Helpers set
+# variables instead of being called through $(...), which would fork.
 #
 # Tunables (env, set them in your shell profile):
 #   STATUSLINE_COST_WARN   session cost turning yellow, USD (default 10)
@@ -20,7 +23,7 @@ COST_CRIT=${STATUSLINE_COST_CRIT:-50}
 GIT_TTL=${STATUSLINE_GIT_TTL:-5}
 [[ $GIT_TTL =~ ^[0-9]+$ ]] || GIT_TTL=5
 
-input=$(cat)
+IFS= read -r -d '' input || true   # whole stdin, without forking cat
 
 if ! command -v jq >/dev/null 2>&1; then
   echo "statusline: jq not installed"
@@ -39,6 +42,8 @@ vars=$(jq -r --arg cost_warn "$COST_WARN" --arg cost_crit "$COST_CRIT" '
   def pct:  int | if . == null then null elif . < 0 then 0 else . end;
   # Plain text for the terminal: drop control characters (escape sequences).
   def text: if . == null then "" else tostring | gsub("[[:cntrl:]]"; "") end;
+  # Windows sends C:\Users\me\proj: use forward slashes, drop a trailing one.
+  def path: text | gsub("\\\\"; "/") | if test("^.+/$") then sub("/+$"; "") else . end;
   def human:
     num
     | if . == null then ""
@@ -71,8 +76,8 @@ vars=$(jq -r --arg cost_warn "$COST_WARN" --arg cost_crit "$COST_CRIT" '
       style:        (.output_style.name // "default" | text),
       version:      (.version | text),
       session:      (.session_name | text),
-      cwd:          ($ws.current_dir // .cwd | text),
-      proj:         ($ws.project_dir // $ws.current_dir // .cwd | text),
+      cwd:          ($ws.current_dir // .cwd | path),
+      proj:         ($ws.project_dir // $ws.current_dir // .cwd | path),
 
       ctx_pct:      ($cw.used_percentage | pct),
       ctx_size:     ($cw.context_window_size | human),
@@ -114,7 +119,9 @@ if [[ -z $vars ]]; then
   echo "statusline: unreadable input"
   exit 0
 fi
-eval "$vars"
+# jq for Windows may end lines with CRLF; values never contain a CR (text
+# strips control characters), so dropping every CR is safe.
+eval "${vars//$'\r'/}"
 
 # ── Styling ────────────────────────────────────────────────────────────────
 if [[ -n ${NO_COLOR:-} ]]; then
@@ -126,30 +133,35 @@ fi
 SEP=" ${D}│${R} "
 LQ='“' RQ='”'   # typographic quotes around the session name
 
-# colour for a 0-100 usage percentage (integer, guaranteed by the jq pass)
+# level <pct>: sets LEVEL to the colour for a 0-100 usage percentage
+# (an integer, guaranteed by the jq pass).
 level() {
-  if   (( $1 >= 80 )); then printf '%s' "$RED"
-  elif (( $1 >= 50 )); then printf '%s' "$YEL"
-  else printf '%s' "$GRN"; fi
+  if   (( $1 >= 80 )); then LEVEL=$RED
+  elif (( $1 >= 50 )); then LEVEL=$YEL
+  else LEVEL=$GRN; fi
 }
 
-# bar <pct> <width>
+# bar <pct> <width>: sets BAR
 bar() {
-  local p=$1 w=$2 filled i out=''
+  local p=$1 w=$2 filled i
+  BAR=''
   (( p > 100 )) && p=100
   filled=$(( (p * w + 50) / 100 ))
   for (( i = 0; i < w; i++ )); do
-    if (( i < filled )); then out+='▰'; else out+='▱'; fi
+    if (( i < filled )); then BAR+='▰'; else BAR+='▱'; fi
   done
-  printf '%s' "$out"
 }
 
-mtime() { stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null || echo 0; }
-
-# git "branch[*]" for a directory (or "@sha[*]" when detached), cached a few
-# seconds so large repos stay snappy. One git call: status v2 has it all.
+# git_info <dir>: sets GIT_INFO to "branch[*]" (or "@sha[*]" when detached),
+# cached a few seconds so large repos stay snappy. One git call: status v2
+# has it all. The cache file holds "<epoch><TAB><dir><TAB><info>", read with
+# builtins (no stat, cat or cksum). The file name is the directory with
+# punctuation flattened, so different directories can share a name; the
+# stored <dir> must match. (dir and info never contain a tab: the jq pass
+# strips control characters, and git forbids them in branch names.)
 git_info() {
-  local dir=$1 cache_dir file='' now status line head='' oid='' dirty='' info=''
+  local dir=$1 cache_dir file='' now ts cdir cached status line head='' oid='' dirty=''
+  GIT_INFO=''
   [[ -d $dir ]] || return 0
   now=${EPOCHSECONDS:-$(date +%s)}
   cache_dir="${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/claude-statusline-$UID"
@@ -158,13 +170,17 @@ git_info() {
   # In a shared /tmp someone else could pre-create the directory (or a link):
   # only cache in a real directory we own.
   if [[ -d $cache_dir && ! -L $cache_dir && -O $cache_dir ]]; then
-    file="$cache_dir/git-$(printf '%s' "$dir" | cksum | cut -d' ' -f1)"
-    if [[ -f $file ]] && (( now - $(mtime "$file") < GIT_TTL )); then
-      cat "$file"; return 0
+    file=${dir//[!A-Za-z0-9]/_}
+    (( ${#file} > 180 )) && file=${file: -180}
+    file="$cache_dir/git2-$file"
+    if [[ -f $file ]] && IFS=$'\t' read -r ts cdir cached < "$file" \
+       && [[ $cdir == "$dir" && $ts =~ ^[0-9]+$ ]] && (( now - ts < GIT_TTL )); then
+      GIT_INFO=$cached; return 0
     fi
   fi
   if status=$(git -C "$dir" --no-optional-locks status --porcelain=v2 --branch 2>/dev/null); then
     while IFS= read -r line; do
+      line=${line%$'\r'}
       case $line in
         '# branch.oid '*)  oid=${line#'# branch.oid '} ;;
         '# branch.head '*) head=${line#'# branch.head '} ;;
@@ -172,14 +188,15 @@ git_info() {
         ?*) dirty='*'; break ;;
       esac
     done <<<"$status"
-    if [[ $head == '(detached)' ]]; then info="@${oid:0:7}"; else info=$head; fi
-    info+=$dirty
+    if [[ $head == '(detached)' ]]; then GIT_INFO="@${oid:0:7}"; else GIT_INFO=$head; fi
+    GIT_INFO+=$dirty
   fi
   # Write then rename, so a parallel session never reads a half-written file.
   if [[ -n $file ]]; then
-    printf '%s' "$info" > "$file.$$" 2>/dev/null && mv -f "$file.$$" "$file" 2>/dev/null
+    printf '%s\t%s\t%s\n' "$now" "$dir" "$GIT_INFO" > "$file.$$" 2>/dev/null \
+      && mv -f "$file.$$" "$file" 2>/dev/null
   fi
-  printf '%s' "$info"
+  return 0
 }
 
 # ── Line 1: who and where ──────────────────────────────────────────────────
@@ -197,8 +214,8 @@ elif [[ -n $cwd && $cwd != "$proj" ]]; then
 elif [[ -n $proj ]]; then
   where="${BLU}${proj##*/}${R}"
 fi
-branch=$(git_info "${cwd:-$proj}")
-[[ -n $branch ]] && where+="${where:+ }${D}on${R} ${CYA}${branch}${R}"
+git_info "${cwd:-$proj}"
+[[ -n $GIT_INFO ]] && where+="${where:+ }${D}on${R} ${CYA}${GIT_INFO}${R}"
 [[ -n $where ]] && l1+="${SEP}${where}"
 
 [[ -n $session ]] && l1+="${SEP}${D}${LQ}${session}${RQ}${R}"
@@ -209,12 +226,13 @@ branch=$(git_info "${cwd:-$proj}")
 # ── Line 2: context and cache ──────────────────────────────────────────────
 l2=''
 if [[ -n $ctx_pct ]]; then
-  c=$(level "$ctx_pct")
-  l2="ctx ${c}$(bar "$ctx_pct" 10) ${ctx_pct}%${R}"
+  level "$ctx_pct"; bar "$ctx_pct" 10
+  l2="ctx ${LEVEL}${BAR} ${ctx_pct}%${R}"
   [[ -n $ctx_size ]] && l2+=" ${D}${ctx_used}/${ctx_size}${R}"
   [[ $ctx_over200 == true ]] && l2+=" ${YEL}>200k${R}"
 else
-  l2="ctx ${D}$(bar 0 10) –${R}"
+  bar 0 10
+  l2="ctx ${D}${BAR} –${R}"
 fi
 
 if [[ $cache_known == true ]]; then
@@ -249,8 +267,8 @@ fi
 for win in 5h 7d; do
   if [[ $win == 5h ]]; then p=$rl5_pct r=$rl5_reset; else p=$rl7_pct r=$rl7_reset; fi
   [[ -z $p ]] && continue
-  c=$(level "$p")
-  seg="${win} ${c}$(bar "$p" 5) ${p}%${R}"
+  level "$p"; bar "$p" 5
+  seg="${win} ${LEVEL}${BAR} ${p}%${R}"
   [[ -n $r ]] && seg+=" ${D}↻${r}${R}"
   l3+="${l3:+$SEP}${seg}"
 done

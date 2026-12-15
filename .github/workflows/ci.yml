@@ -13,8 +13,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash   # Git Bash on Windows, as Claude Code uses there
     steps:
       # This repository uses SHA-256 object IDs, which actions/checkout can't
       # fetch (it initialises a SHA-1 repository). The repo is public, so a
@@ -42,11 +45,23 @@ jobs:
           ln -s /bin/bash "$RUNNER_TEMP/bash32/bash"
           echo "$RUNNER_TEMP/bash32" >> "$GITHUB_PATH"
 
-      - run: bash --version | head -1
+      # The runner sets core.autocrlf=true, like a default Git for Windows
+      # install; .gitattributes must keep the scripts LF regardless.
+      - name: Install dependencies (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          command -v jq >/dev/null || choco install -y --no-progress jq
+          git config --get core.autocrlf || true
+          if grep -q $'\r' statusline.sh install.sh tests/run.sh; then
+            echo "::error::scripts were checked out with CRLF line endings"; exit 1
+          fi
+
+      - run: bash --version | head -1 && jq --version
 
       # Warnings and errors fail the build; style notes (e.g. SC2016 on the
       # single-quoted jq programs) don't.
       - name: Lint
+        if: runner.os != 'Windows'   # same scripts; Linux and macOS cover it
         run: shellcheck --severity=warning statusline.sh install.sh tests/run.sh
 
       - name: Test

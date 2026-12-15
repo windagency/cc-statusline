@@ -10,7 +10,7 @@ $0.81 │ ⏱ 16m (api 2m) │ 5h ▱▱▱▱▱ 6% ↻4h35m │ 7d ▰▰▱�
 
 ## Install
 
-Requires `bash` (3.2 or later), `jq` and `git` (2.28 or later). Works on Linux and macOS.
+Requires `bash` (3.2 or later), `jq` and `git` (2.28 or later). Works on Linux, macOS, WSL and Windows with Git Bash.
 
 ```sh
 ./install.sh              # symlinks ~/.claude/statusline.sh to this repo and sets statusLine in ~/.claude/settings.json
@@ -19,6 +19,14 @@ Requires `bash` (3.2 or later), `jq` and `git` (2.28 or later). Works on Linux a
 ```
 
 The installer backs up `settings.json` before changing it and leaves your other keys alone. It writes through a symlinked `settings.json`, so dotfiles setups keep working. If `~/.claude/statusline.sh` is a script of your own, it's moved to a `.bak-` file first. If another statusline is configured, the installer says it's replacing it; `--uninstall` only removes the statusline if it's this one. An unknown option stops the installer without changing anything. Because `~/.claude/statusline.sh` is a symlink, edits to `statusline.sh` here apply to every session on its next render. If you move this repo, run the installer again. It respects `CLAUDE_CONFIG_DIR`.
+
+### Windows
+
+Claude Code runs statusline commands through Git Bash when it's installed, so you need [Git for Windows](https://git-scm.com/download/win) and `jq` (`winget install jqlang.jq`). Without Git Bash, Claude Code falls back to PowerShell, which can't run this script. Under WSL, follow the Linux instructions.
+
+Run `./install.sh` from Git Bash. Git Bash's `ln -s` copies files instead of linking them, so on Windows the installer doesn't create `~/.claude/statusline.sh`. Instead it sets the command to `bash "C:/path/to/this/repo/statusline.sh"`, so edits here still apply on the next render. To choose the mode yourself, set `CC_STATUSLINE_INSTALL_MODE=link` or `direct`.
+
+The repo's `.gitattributes` keeps the scripts' line endings as LF even with `core.autocrlf=true`. If you cloned before that file existed and see `$'\r': command not found`, commit or stash your changes, then run `git rm --cached -r . && git reset --hard`; it rewrites every file in the working tree.
 
 ## What each segment means
 
@@ -54,10 +62,10 @@ The cost is always shown with a decimal point, whatever your locale. Its colour 
 ## Development
 
 ```sh
-tests/run.sh   # rendering, git, installer and performance tests (budget 100ms; about 12ms today)
+tests/run.sh   # rendering, git, installer and performance tests (budget 100ms; about 6ms on Linux)
 ```
 
-The tests only touch a temporary directory: the git cache and the installer's config directory are redirected there. CI runs `shellcheck` and the tests on Ubuntu and on macOS under the system bash 3.2, so avoid bash 4+ features such as associative arrays and `mapfile`.
+The tests only touch a temporary directory: the git cache and the installer's config directory are redirected there. CI runs `shellcheck` and the tests on Ubuntu, on macOS under the system bash 3.2, and on Windows under Git Bash. So avoid bash 4+ features such as associative arrays and `mapfile`. Starting a process is slow on Windows, so a render only starts `jq` and, when its cache is stale, `git`. Helpers set variables rather than being called through `$(...)`, which would start a subshell.
 
 The fixtures in `tests/fixtures/` are sanitised copies of a real payload from Claude Code 2.1.3xx. To see what your version sends, point `statusLine.command` at `tee /tmp/sl.json` for a moment.
 
