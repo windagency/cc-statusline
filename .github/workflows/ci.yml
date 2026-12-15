@@ -15,6 +15,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     defaults:
       run:
         shell: bash   # Git Bash on Windows, as Claude Code uses there
@@ -34,13 +35,13 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q jq shellcheck locales
+          sudo apt-get install -y -q jq locales
           sudo locale-gen de_DE.UTF-8 fr_FR.UTF-8
 
       - name: Install dependencies (macOS), test under the system bash 3.2
         if: runner.os == 'macOS'
         run: |
-          brew install jq shellcheck
+          brew install jq
           mkdir -p "$RUNNER_TEMP/bash32"
           ln -s /bin/bash "$RUNNER_TEMP/bash32/bash"
           echo "$RUNNER_TEMP/bash32" >> "$GITHUB_PATH"
@@ -58,11 +59,20 @@ jobs:
 
       - run: bash --version | head -1 && jq --version
 
-      # Warnings and errors fail the build; style notes (e.g. SC2016 on the
-      # single-quoted jq programs) don't.
+      # One pinned shellcheck, on Linux only: the scripts are the same
+      # everywhere, and apt and brew ship different versions that flag
+      # different things. Warnings and errors fail the build; style notes
+      # (e.g. SC2016 on the single-quoted jq programs) don't.
       - name: Lint
-        if: runner.os != 'Windows'   # same scripts; Linux and macOS cover it
-        run: shellcheck --severity=warning statusline.sh install.sh tests/run.sh
+        if: runner.os == 'Linux'
+        env:
+          SHELLCHECK_VERSION: v0.11.0
+        run: |
+          curl -fsSL "https://github.com/koalaman/shellcheck/releases/download/$SHELLCHECK_VERSION/shellcheck-$SHELLCHECK_VERSION.linux.x86_64.tar.xz" \
+            | tar -xJ -C "$RUNNER_TEMP"
+          sc="$RUNNER_TEMP/shellcheck-$SHELLCHECK_VERSION/shellcheck"
+          "$sc" --version | head -2
+          "$sc" --severity=warning statusline.sh install.sh tests/run.sh
 
       - name: Test
         run: tests/run.sh
