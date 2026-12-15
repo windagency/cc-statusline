@@ -155,13 +155,13 @@ json_object() {
 # json_string <text> <key>: sets STR to the first "key": "..." value,
 # unescaped, with control characters removed.
 json_string() {
-  local re="\"$2\"[[:space:]]*:[[:space:]]*\"(([^\"\\\\]|\\\\.)*)\"" bs='\' ph=$'\001'
+  local re="\"$2\"[[:space:]]*:[[:space:]]*\"(([^\"\\\\]|\\\\.)*)\"" bs='\' sl='/' ph=$'\001'
   STR=''
   [[ $1 =~ $re ]] || return 1
   STR=${BASH_REMATCH[1]}
   STR=${STR//"$bs$bs"/$ph}            # \\ first, so it can't pair with what follows
   STR=${STR//"$bs\""/\"}
-  STR=${STR//"$bs/"//}
+  STR=${STR//"$bs$sl"/$sl}          # via $sl: bash 3.2 misparses a literal / here
   STR=${STR//"${bs}n"/ }; STR=${STR//"${bs}t"/ }; STR=${STR//"${bs}r"/ }
   STR=${STR//"$ph"/$bs}
   STR=${STR//[[:cntrl:]]/}
