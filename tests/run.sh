@@ -282,6 +282,13 @@ colours_reset "no jq: colour codes are reset on every line" "$(nocolor full)"
 
 nocheck  "no jq: git branch"           "$(ws "$repo")" "repo on @$sha"
 
+# Without a workspace, the folder comes from a top-level "cwd" only, as in
+# the jq view: never from one nested in another object or an array.
+j='{"model":{"id":"x"},"agent":{"name":"a\"}{","cwd":"/nested/wrong"},"list":[{"cwd":"/nested/wrong"}],"cwd":"/top/right"}'
+nocheck  "no jq: top-level cwd"            "$j" "x │ right"
+norefute "no jq: nested cwd is not used"   "$j" "wrong"
+norefute "no jq: only a nested cwd: no folder" '{"model":{"id":"x"},"agent":{"cwd":"/nested/wrong"}}' "wrong" "│"
+
 echo "── both views share the cost code"
 # A threshold must be a plain decimal in both views: 1e1 falls back to 50,
 # so $20 is yellow (over the default warn of 10), not red.
