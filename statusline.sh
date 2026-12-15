@@ -130,11 +130,13 @@ where_of() {
 # json_object <text> <key>: sets OBJ to the body of the first "key": {...},
 # matching braces outside strings.
 json_object() {
-  local text=$1 re="\"$2\"[[:space:]]*:[[:space:]]*[{]" rest i c depth=1 instr=0 esc=0
+  # The regex captures the rest: ${text#*"$match"} would be quadratic in
+  # the payload size. n is taken once: ${#rest} counts characters each time.
+  local re="\"$2\"[[:space:]]*:[[:space:]]*[{](.*)" rest n i c depth=1 instr=0 esc=0
   OBJ=''
-  [[ $text =~ $re ]] || return 1
-  rest=${text#*"${BASH_REMATCH[0]}"}
-  for (( i = 0; i < ${#rest}; i++ )); do
+  [[ $1 =~ $re ]] || return 1
+  rest=${BASH_REMATCH[1]} n=${#rest}
+  for (( i = 0; i < n; i++ )); do
     c=${rest:i:1}
     if (( esc )); then
       esc=0
@@ -203,8 +205,9 @@ to_cents() {
   CENTS=$(( 10#$int * 100 + 10#${frac:0:2} + (10#${frac:2:1} >= 5) ))
 }
 
+# render_without_jq <notice>: the basic view; <notice> is its third line.
 render_without_jq() {
-  local model='' cwd='' proj='' pct='' usd='' cents warn crit cc l1 l2
+  local notice=$1 model='' cwd='' proj='' pct='' usd='' cents warn crit cc l1 l2
   if [[ $input != *'{'* ]]; then echo "statusline: unreadable input"; return 0; fi
   if json_object "$input" model; then
     json_string "$OBJ" display_name || json_string "$OBJ" id
@@ -241,8 +244,7 @@ render_without_jq() {
     l2+="${SEP}${cc}\$$(( cents / 100 )).$(( cents % 100 / 10 ))$(( cents % 10 ))${R}"
   fi
 
-  printf '%s\n' "$l1" "$l2" \
-    "${YEL}jq not found${R} ${D}· basic view · for the full statusline: ${JQ_HINT}${R}"
+  printf '%s\n' "$l1" "$l2" "$notice"
 }
 
 case ${OSTYPE:-} in
@@ -252,7 +254,7 @@ case ${OSTYPE:-} in
 esac
 
 if ! command -v "$JQ" >/dev/null 2>&1; then
-  render_without_jq
+  render_without_jq "${YEL}jq not found${R} ${D}· basic view · for the full statusline: ${JQ_HINT}${R}"
   exit 0
 fi
 
@@ -260,7 +262,7 @@ fi
 # Everything that bash later does arithmetic on is coerced to an integer here:
 # a string reaching (( )) is evaluated as an expression, which is both fragile
 # and, on old bash, a command-injection vector.
-vars=$("$JQ" -r --arg cost_warn "$COST_WARN" --arg cost_crit "$COST_CRIT" '
+prog='
   def num:  if type == "number" then .
             elif type == "string" then (tonumber? // null)
             else null end;
@@ -339,10 +341,19 @@ vars=$("$JQ" -r --arg cost_warn "$COST_WARN" --arg cost_crit "$COST_CRIT" '
     }
   | to_entries[]
   | "\(.key)=\(.value // "" | tostring | @sh)"
-' <<<"$input" 2>/dev/null)
+'
+jq_args=(-r --arg cost_warn "$COST_WARN" --arg cost_crit "$COST_CRIT" "$prog")
+vars=$("$JQ" "${jq_args[@]}" <<<"$input" 2>/dev/null)
 
 if [[ -z $vars ]]; then
-  echo "statusline: unreadable input"
+  # Bad input, or a jq that can't run this program (broken install, a
+  # build without regex support, a wrong STATUSLINE_JQ). Only this rare
+  # path pays for a second jq run, on input known to be valid, to tell.
+  if "$JQ" "${jq_args[@]}" <<<'{}' >/dev/null 2>&1; then
+    echo "statusline: unreadable input"
+  else
+    render_without_jq "${YEL}jq failed${R} ${D}· basic view · check that ${JQ//[[:cntrl:]]/} works, or reinstall it: ${JQ_HINT}${R}"
+  fi
   exit 0
 fi
 # jq for Windows may end lines with CRLF; values never contain a CR (text
