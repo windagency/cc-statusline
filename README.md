@@ -20,7 +20,7 @@ ctx ▰▰▱▱▱▱▱▱▱▱ 18% │ $0.81
 jq not found · basic view · for the full statusline: brew install jq
 ```
 
-The basic view reads a few known fields in pure bash rather than parsing the JSON properly, so `\uXXXX` escapes in names appear as typed.
+It also falls back to the basic view, saying `jq failed`, if jq is installed but can't run (a broken install, or a wrong `STATUSLINE_JQ`). The basic view reads a few known fields in pure bash rather than parsing the JSON properly, so `\uXXXX` escapes in names appear as typed.
 
 ```sh
 ./install.sh              # symlinks ~/.claude/statusline.sh to this repo and sets statusLine in ~/.claude/settings.json
@@ -28,13 +28,13 @@ The basic view reads a few known fields in pure bash rather than parsing the JSO
 ./install.sh --help
 ```
 
-The installer backs up `settings.json` before changing it and leaves your other keys alone. It writes through a symlinked `settings.json`, so dotfiles setups keep working. If `~/.claude/statusline.sh` is a script of your own, it's moved to a `.bak-` file first. If another statusline is configured, the installer says it's replacing it; `--uninstall` only removes the statusline if it's this one. An unknown option stops the installer without changing anything. Because `~/.claude/statusline.sh` is a symlink, edits to `statusline.sh` here apply to every session on its next render. If you move this repo, run the installer again. It respects `CLAUDE_CONFIG_DIR`.
+The installer backs up `settings.json` before changing it and leaves your other keys alone. It writes through a symlinked `settings.json`, so dotfiles setups keep working. If `~/.claude/statusline.sh` is a script of your own, it's moved to a `.bak-` file first. If another statusline is configured, the installer says it's replacing it; `--uninstall` only removes the statusline if it's this one. An unknown option, or a `settings.json` that isn't a single JSON object, stops the installer without changing anything. An empty `settings.json` is treated as `{}`. Because `~/.claude/statusline.sh` is a symlink, edits to `statusline.sh` here apply to every session on its next render. If you move this repo, run the installer again. It respects `CLAUDE_CONFIG_DIR`.
 
 ### Windows
 
 Claude Code runs statusline commands through Git Bash when it's installed, so you need [Git for Windows](https://git-scm.com/download/win) and `jq` (`winget install jqlang.jq`). Without Git Bash, Claude Code falls back to PowerShell, which can't run this script. Under WSL, follow the Linux instructions.
 
-Run `./install.sh` from Git Bash. Git Bash's `ln -s` copies files instead of linking them, so on Windows the installer doesn't create `~/.claude/statusline.sh`. Instead it sets the command to `bash "C:/path/to/this/repo/statusline.sh"`, so edits here still apply on the next render. To choose the mode yourself, set `CC_STATUSLINE_INSTALL_MODE=link` or `direct`.
+Run `./install.sh` from Git Bash. Git Bash's `ln -s` copies files instead of linking them, so on Windows the installer doesn't create `~/.claude/statusline.sh`. Instead it sets the command to `bash 'C:/path/to/this/repo/statusline.sh'`, so edits here still apply on the next render. To choose the mode yourself, set `CC_STATUSLINE_INSTALL_MODE=link` or `direct`.
 
 The repo's `.gitattributes` keeps the scripts' line endings as LF even with `core.autocrlf=true`. If you cloned before that file existed and see `$'\r': command not found`, commit or stash your changes, then run `git rm --cached -r . && git reset --hard`; it rewrites every file in the working tree.
 

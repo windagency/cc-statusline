@@ -26,7 +26,7 @@ TARGET=$CLAUDE_DIR/statusline.sh
 STAMP=$(date +%Y%m%d%H%M%S)
 
 # link: ~/.claude/statusline.sh -> repo (Linux, macOS, WSL).
-# direct: settings.json runs `bash "<repo>/statusline.sh"` (Windows, where
+# direct: settings.json runs `bash '<repo>/statusline.sh'` (Windows, where
 # Git Bash's ln -s silently copies unless Developer Mode is on).
 case ${CC_STATUSLINE_INSTALL_MODE:-} in
   link|direct) MODE=$CC_STATUSLINE_INSTALL_MODE ;;
@@ -53,9 +53,20 @@ if ! command -v "$JQ" >/dev/null; then
   echo "jq is required. Install it with: $hint" >&2
   exit 1
 fi
-mkdir -p "$CLAUDE_DIR"
-[[ -f $SETTINGS ]] || echo '{}' > "$SETTINGS"
-"$JQ" empty "$SETTINGS" || { echo "$SETTINGS is not valid JSON, aborting" >&2; exit 1; }
+# Uninstall never creates anything; install starts a missing or empty
+# settings.json as {}.
+if [[ $action == install ]]; then
+  mkdir -p "$CLAUDE_DIR"
+  [[ -s $SETTINGS ]] || echo '{}' > "$SETTINGS"
+fi
+# Exactly one JSON object: `jq empty` alone accepts an empty file (every
+# filter would then print nothing, and nothing would be installed) and
+# several documents (each would be rewritten in turn).
+if [[ -s $SETTINGS ]] \
+   && ! "$JQ" -se 'length == 1 and (.[0] | type) == "object"' "$SETTINGS" >/dev/null 2>&1; then
+  echo "$SETTINGS must hold a single JSON object, aborting" >&2
+  exit 1
+fi
 
 tmp=$(mktemp)
 trap 'rm -f "$tmp"' EXIT
@@ -73,7 +84,8 @@ update_settings() {
 
 is_our_link() { [[ -L $TARGET && $(readlink "$TARGET") == "$SOURCE" ]]; }
 
-current=$("$JQ" -r '.statusLine.command // empty' "$SETTINGS")
+current=''
+[[ -s $SETTINGS ]] && current=$("$JQ" -r '.statusLine.command // empty' "$SETTINGS")
 current=${current%$'\r'}   # jq for Windows may print CRLF
 # Either mode's command counts as ours, so uninstall works whichever mode installed.
 is_ours_cmd() { [[ $1 == "$TARGET" || $1 == "$DIRECT_COMMAND" ]]; }

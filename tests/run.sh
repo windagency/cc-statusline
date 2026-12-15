@@ -289,6 +289,24 @@ verdict "no jq: colour codes are reset on every line" "$balanced" "$(printf '%s'
 
 nocheck  "no jq: git branch"           "$(ws "$repo")" "repo on @$sha"
 
+# A jq that is installed but can't run the program (broken install, no regex
+# support, wrong STATUSLINE_JQ) also gets the basic view, not "unreadable input".
+mkdir -p "$WORK/broken-bin"
+printf '#!/usr/bin/env bash\nexit 3\n' > "$WORK/broken-bin/jq"; chmod +x "$WORK/broken-bin/jq"
+out=$(payload full | STATUSLINE_JQ=$WORK/broken-bin/jq NO_COLOR=1 STATUSLINE_GIT_TTL=0 "$SCRIPT" 2>&1); rc=$?
+[[ $rc == 0 && $out == *"Opus 5.5 │ demo-project"* && $out == *'$64.64'* && $out == *"jq failed"*"$jq_hint"* ]]
+verdict "broken jq: basic view with a hint" "$(( $? == 0 ))" "$out"
+out=$(printf '{"model":' | NO_COLOR=1 "$SCRIPT" 2>&1)
+[[ $out == "statusline: unreadable input" ]]; verdict "working jq, truncated input: unreadable input" "$(( $? == 0 ))" "$out"
+
+# Finding the object used to strip the prefix with ${text#*"$m"}, which is
+# quadratic: ~8s for a 128 KB payload. It must stay roughly linear.
+big=$(payload full | jq -c '.extra = [range(4000) | {a: "xxxxxxxxxxxx", b: .}] | .model as $m | del(.model) | .model = $m')
+TIMEFORMAT=%3R
+secs=$( { time (printf '%s' "$big" | STATUSLINE_JQ=$NOJQ NO_COLOR=1 STATUSLINE_GIT_TTL=0 "$SCRIPT" >/dev/null); } 2>&1 )
+ms=$(( 10#${secs//[.,]/} ))
+verdict "no jq: a ${#big}-byte payload renders in ${ms}ms (limit 2000ms)" "$(( ms < 2000 ))"
+
 echo "── #2-#4 installer"
 # INST_MODE picks the install mode (link or direct); empty means the platform default.
 inst() { CLAUDE_CONFIG_DIR=$1 CC_STATUSLINE_INSTALL_MODE=${INST_MODE-link} "$INSTALL" "${@:2}" 2>&1; }
@@ -309,6 +327,23 @@ c=$WORK/cfg-nojq
 out=$(CLAUDE_CONFIG_DIR=$c STATUSLINE_JQ=no-such-jq-command "$INSTALL" 2>&1); rc=$?
 [[ $rc == 1 && $out == *"jq is required"*"$jq_hint"* && ! -e $c ]]
 verdict "install: without jq, says how to install it and changes nothing" "$(( $? == 0 ))" "$out"
+
+c=$WORK/cfg-empty; mkdir -p "$c"; : > "$c/settings.json"
+out=$(INST_MODE=direct inst "$c"); rc=$?
+[[ $rc == 0 && -n $(cmd_of "$c") ]]; verdict "install: empty settings.json is treated as {}" "$(( $? == 0 ))" "$out"
+c=$WORK/cfg-multi; mkdir -p "$c"; printf '{}{}' > "$c/settings.json"
+out=$(inst "$c"); rc=$?
+[[ $rc == 1 && $(cat "$c/settings.json") == '{}{}' && ! -e $c/statusline.sh && $out == *"single JSON object"* ]]
+verdict "install: two JSON documents abort, nothing changed" "$(( $? == 0 ))" "$out"
+c=$WORK/cfg-array; mkdir -p "$c"; echo '[]' > "$c/settings.json"
+out=$(inst "$c"); rc=$?
+[[ $rc == 1 && $(cat "$c/settings.json") == '[]' ]]; verdict "install: a JSON array aborts, nothing changed" "$(( $? == 0 ))" "$out"
+c=$WORK/cfg-never
+out=$(inst "$c" --uninstall); rc=$?
+[[ $rc == 0 && ! -e $c ]]; verdict "uninstall: creates nothing when never installed" "$(( $? == 0 ))" "$out"
+c=$WORK/cfg-empty-un; mkdir -p "$c"; : > "$c/settings.json"
+out=$(inst "$c" --uninstall); rc=$?
+[[ $rc == 0 && ! -s $c/settings.json ]]; verdict "uninstall: leaves an empty settings.json alone" "$(( $? == 0 ))" "$out"
 
 c=$WORK/cfg-other; mkdir -p "$c"
 echo '{"statusLine":{"type":"command","command":"/opt/other.sh"}}' > "$c/settings.json"
