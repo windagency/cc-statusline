@@ -12,6 +12,16 @@ $0.81 │ ⏱ 16m (api 2m) │ 5h ▱▱▱▱▱ 6% ↻4h35m │ 7d ▰▰▱�
 
 Requires `bash` (3.2 or later), `jq` and `git` (2.28 or later). Works on Linux, macOS, WSL and Windows with Git Bash.
 
+`jq` usually needs installing: `brew install jq` on macOS, `sudo apt install jq` or your package manager on Linux, `winget install jqlang.jq` on Windows. The installer needs it and stops with that hint if it's missing. If the statusline itself can't find jq, it falls back to a basic view instead of failing:
+
+```
+Opus 5.5 │ claude-statusline on main*
+ctx ▰▰▱▱▱▱▱▱▱▱ 18% │ $0.81
+jq not found · basic view · for the full statusline: brew install jq
+```
+
+The basic view reads a few known fields in pure bash rather than parsing the JSON properly, so `\uXXXX` escapes in names appear as typed.
+
 ```sh
 ./install.sh              # symlinks ~/.claude/statusline.sh to this repo and sets statusLine in ~/.claude/settings.json
 ./install.sh --uninstall  # removes both
@@ -56,6 +66,7 @@ Set these environment variables in your shell profile:
 | `STATUSLINE_COST_CRIT` | `50` | Session cost (USD) at which the cost turns red |
 | `STATUSLINE_GIT_TTL` | `5` | How many seconds git status stays cached |
 | `NO_COLOR` | unset | Turns off ANSI colours |
+| `STATUSLINE_JQ` | `jq` | The jq command to use, for example a full path to `jq.exe` that isn't on `PATH`. Used by the installer too |
 
 The cost is always shown with a decimal point, whatever your locale. Its colour follows the amount shown, rounded to the cent. A threshold that isn't a number falls back to its default.
 
@@ -65,7 +76,7 @@ The cost is always shown with a decimal point, whatever your locale. Its colour 
 tests/run.sh   # rendering, git, installer and performance tests (budget 100ms; about 6ms on Linux)
 ```
 
-The tests only touch a temporary directory: the git cache and the installer's config directory are redirected there. CI runs `shellcheck` and the tests on Ubuntu, on macOS under the system bash 3.2, and on Windows under Git Bash. So avoid bash 4+ features such as associative arrays and `mapfile`. Starting a process is slow on Windows, so a render only starts `jq` and, when its cache is stale, `git`. Helpers set variables rather than being called through `$(...)`, which would start a subshell.
+The tests only touch a temporary directory: the git cache and the installer's config directory are redirected there. CI runs `shellcheck` and the tests on Ubuntu, on macOS under the system bash 3.2, and on Windows under Git Bash. So avoid bash 4+ features such as associative arrays and `mapfile`. Starting a process is slow on Windows, so a render only starts `jq` and, when its cache is stale, `git`. The tests cover the basic view by pointing `STATUSLINE_JQ` at a command that doesn't exist. Helpers set variables rather than being called through `$(...)`, which would start a subshell.
 
 The fixtures in `tests/fixtures/` are sanitised copies of a real payload from Claude Code 2.1.3xx. To see what your version sends, point `statusLine.command` at `tee /tmp/sl.json` for a moment.
 

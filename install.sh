@@ -41,10 +41,21 @@ q="'\\''"
 DIRECT_COMMAND="bash '${win_source//\'/$q}'"
 if [[ $MODE == direct ]]; then COMMAND=$DIRECT_COMMAND; else COMMAND=$TARGET; fi
 
-command -v jq >/dev/null || { echo "jq is required (brew install jq / apt install jq / winget install jqlang.jq)" >&2; exit 1; }
+# The installer edits settings.json with jq. The statusline itself has a
+# basic view without jq, but the installer still needs it.
+JQ=${STATUSLINE_JQ:-jq}
+if ! command -v "$JQ" >/dev/null; then
+  case ${OSTYPE:-} in
+    darwin*)            hint='brew install jq' ;;
+    msys*|cygwin*|win*) hint='winget install jqlang.jq, then reopen Git Bash' ;;
+    *)                  hint='sudo apt install jq, or your package manager' ;;
+  esac
+  echo "jq is required. Install it with: $hint" >&2
+  exit 1
+fi
 mkdir -p "$CLAUDE_DIR"
 [[ -f $SETTINGS ]] || echo '{}' > "$SETTINGS"
-jq empty "$SETTINGS" || { echo "$SETTINGS is not valid JSON, aborting" >&2; exit 1; }
+"$JQ" empty "$SETTINGS" || { echo "$SETTINGS is not valid JSON, aborting" >&2; exit 1; }
 
 tmp=$(mktemp)
 trap 'rm -f "$tmp"' EXIT
@@ -53,7 +64,7 @@ trap 'rm -f "$tmp"' EXIT
 # only if the filter changes it. Writes through the file (cat >, not mv) so a
 # symlinked settings.json (dotfiles) stays a symlink and keeps its permissions.
 update_settings() {
-  jq "$@" "$SETTINGS" > "$tmp"
+  "$JQ" "$@" "$SETTINGS" > "$tmp"
   cmp -s "$tmp" "$SETTINGS" && return 0
   cp "$SETTINGS" "$SETTINGS.bak-$STAMP"
   cat "$tmp" > "$SETTINGS"
@@ -62,7 +73,7 @@ update_settings() {
 
 is_our_link() { [[ -L $TARGET && $(readlink "$TARGET") == "$SOURCE" ]]; }
 
-current=$(jq -r '.statusLine.command // empty' "$SETTINGS")
+current=$("$JQ" -r '.statusLine.command // empty' "$SETTINGS")
 current=${current%$'\r'}   # jq for Windows may print CRLF
 # Either mode's command counts as ours, so uninstall works whichever mode installed.
 is_ours_cmd() { [[ $1 == "$TARGET" || $1 == "$DIRECT_COMMAND" ]]; }
