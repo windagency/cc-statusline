@@ -2,6 +2,9 @@
 # Tests for statusline.sh and install.sh. Usage: tests/run.sh
 # Bash 3.2 compatible, like the scripts under test. Touches nothing outside a
 # temporary directory: git cache and installer config are redirected there.
+# The tests read the status of [[ ]] conditions on purpose (verdict "$(( $? == 0 ))").
+# shellcheck disable=SC2319
+
 set -u
 cd "$(dirname "$0")/.." || exit 1
 ROOT=$PWD
@@ -72,20 +75,20 @@ refute "minimal: no cache/limits" minimal "cache" "5h " "null"
 
 out=$(printf 'not json' | NO_COLOR=1 "$SCRIPT"); rc=$?
 verdict "garbage input exits 0" "$(( rc == 0 ))" "$out"
-[[ $out == "statusline: unreadable input" ]]; r=$?; verdict "garbage input message" "$(( r == 0 ))" "$out"
+[[ $out == "statusline: unreadable input" ]]; verdict "garbage input message" "$(( $? == 0 ))" "$out"
 
 echo "── #1 cost in decimal-comma locales"
 LC_ALL=de_DE.UTF-8 check "cost ignores de_DE locale" full '$64.64'
 LC_ALL=fr_FR.UTF-8 check "cost ignores fr_FR locale" danger '$73.46'
 check "cost rounds up to the cent" "{$M,\"cost\":{\"total_cost_usd\":9.999}}" '$10.00'
 out=$(run_color "{$M,\"cost\":{\"total_cost_usd\":9.99}}")
-[[ $out == *$'\e[32m$9.99'* ]]; r=$?; verdict "cost below warn is green" "$(( r == 0 ))" "$out"
+[[ $out == *$'\e[32m$9.99'* ]]; verdict "cost below warn is green" "$(( $? == 0 ))" "$out"
 out=$(run_color "{$M,\"cost\":{\"total_cost_usd\":9.999}}")
-[[ $out == *$'\e[33m$10.00'* ]]; r=$?; verdict "colour matches the rounded amount shown" "$(( r == 0 ))" "$out"
+[[ $out == *$'\e[33m$10.00'* ]]; verdict "colour matches the rounded amount shown" "$(( $? == 0 ))" "$out"
 out=$(payload "{$M,\"cost\":{\"total_cost_usd\":2}}" | env -u NO_COLOR STATUSLINE_COST_WARN=1 "$SCRIPT")
-[[ $out == *$'\e[33m$2.00'* ]]; r=$?; verdict "custom warn threshold is yellow" "$(( r == 0 ))" "$out"
+[[ $out == *$'\e[33m$2.00'* ]]; verdict "custom warn threshold is yellow" "$(( $? == 0 ))" "$out"
 out=$(payload "{$M,\"cost\":{\"total_cost_usd\":60}}" | env -u NO_COLOR STATUSLINE_COST_CRIT=bogus "$SCRIPT")
-[[ $out == *$'\e[31m$60.00'* ]]; r=$?; verdict "invalid crit threshold falls back to 50" "$(( r == 0 ))" "$out"
+[[ $out == *$'\e[31m$60.00'* ]]; verdict "invalid crit threshold falls back to 50" "$(( $? == 0 ))" "$out"
 
 echo "── #5 malformed numbers"
 check  "string percentage is ignored"  "{$M,\"context_window\":{\"used_percentage\":\"abc\"}}" "ctx ▱▱▱▱▱▱▱▱▱▱ –"
@@ -96,7 +99,7 @@ check  "negative percentage clamps"    "{$M,\"context_window\":{\"used_percentag
 check  "string cost"                   "{$M,\"cost\":{\"total_cost_usd\":\"1.5\",\"total_duration_ms\":\"x\"}}" '$1.50'
 inj="a[\$(touch $WORK/pwned)]"
 run "{$M,\"context_window\":{\"used_percentage\":\"$inj\"}}" >/dev/null
-[[ ! -e $WORK/pwned ]]; r=$?; verdict "percentage cannot run commands" "$(( r == 0 ))"
+[[ ! -e $WORK/pwned ]]; verdict "percentage cannot run commands" "$(( $? == 0 ))"
 
 echo "── #6 cache countdown"
 check  "warm cache without expiry"     "{$M,\"prompt_cache\":{\"warm\":true}}" "● cache"
@@ -110,11 +113,11 @@ check  "999.4k stays 999k"     "{$M,\"context_window\":{\"used_percentage\":1,\"
 
 echo "── #8 no workspace"
 out=$(run "{$M}")
-[[ ${out%%$'\n'*} == x ]]; r=$?; verdict "no trailing separator without workspace" "$(( r == 0 ))" "$out"
+[[ ${out%%$'\n'*} == x ]]; verdict "no trailing separator without workspace" "$(( $? == 0 ))" "$out"
 
 echo "── control characters"
 out=$(run "{$M,\"session_name\":\"a\\u001b[31mb\"}")
-[[ $out != *$'\e'* && $out == *'“a[31mb”'* ]]; r=$?; verdict "escape sequences stripped from session name" "$(( r == 0 ))" "$out"
+[[ $out != *$'\e'* && $out == *'“a[31mb”'* ]]; verdict "escape sequences stripped from session name" "$(( $? == 0 ))" "$out"
 
 echo "── #9/#10 git"
 repo=$WORK/repo
@@ -138,14 +141,14 @@ sha=$(git -C "$repo" rev-parse --short=7 HEAD)
 git -C "$repo" checkout -q --detach
 check  "git: detached HEAD"       "$(ws "$repo")" "on @$sha"
 [[ -z $(find "$XDG_RUNTIME_DIR" -name 'git-*.*') ]]
-r=$?; verdict "git: cache writes leave no temp files" "$(( r == 0 ))"
+verdict "git: cache writes leave no temp files" "$(( $? == 0 ))"
 [[ -n $(find "$XDG_RUNTIME_DIR/claude-statusline-$UID" -maxdepth 0 -perm 700) ]]
-r=$?; verdict "git: cache dir is private" "$(( r == 0 ))"
+verdict "git: cache dir is private" "$(( $? == 0 ))"
 mkdir -p "$WORK/rt-hijack" "$WORK/elsewhere"
 ln -s "$WORK/elsewhere" "$WORK/rt-hijack/claude-statusline-$UID"
 out=$(payload "$(ws "$repo")" | XDG_RUNTIME_DIR=$WORK/rt-hijack NO_COLOR=1 "$SCRIPT" 2>&1)
 [[ $out == *"on @$sha"* && -z $(find "$WORK/elsewhere" -mindepth 1) ]]
-r=$?; verdict "git: symlinked cache dir is not used" "$(( r == 0 ))" "$out"
+verdict "git: symlinked cache dir is not used" "$(( $? == 0 ))" "$out"
 
 echo "── #13 colours"
 out=$(run_color full); balanced=1
@@ -163,48 +166,48 @@ cmd_of() { jq -r '.statusLine.command // empty' "$1/settings.json"; }
 c=$WORK/cfg-typo; mkdir -p "$c"; echo '{"theme":"dark"}' > "$c/settings.json"
 out=$(inst "$c" --uninstal); rc=$?
 verdict "install: unknown option exits 2" "$(( rc == 2 ))" "$out"
-[[ -z $(cmd_of "$c") && ! -e $c/statusline.sh ]]; r=$?; verdict "install: unknown option changes nothing" "$(( r == 0 ))" "$out"
+[[ -z $(cmd_of "$c") && ! -e $c/statusline.sh ]]; verdict "install: unknown option changes nothing" "$(( $? == 0 ))" "$out"
 out=$(inst "$c" --help); rc=$?
-[[ $rc == 0 && $out == *--uninstall* && -z $(cmd_of "$c") ]]; r=$?; verdict "install: --help only prints usage" "$(( r == 0 ))" "$out"
+[[ $rc == 0 && $out == *--uninstall* && -z $(cmd_of "$c") ]]; verdict "install: --help only prints usage" "$(( $? == 0 ))" "$out"
 out=$(inst "$c" --uninstall extra); verdict "install: extra argument exits 2" "$(( $? == 2 ))" "$out"
 
 c=$WORK/cfg-fresh; mkdir -p "$c"; echo '{"theme":"dark"}' > "$c/settings.json"
 out=$(inst "$c")
 [[ $(cmd_of "$c") == "$c/statusline.sh" && $(readlink "$c/statusline.sh") == "$SCRIPT" \
    && $(jq -r .theme "$c/settings.json") == dark ]]
-r=$?; verdict "install: links script and sets statusLine, keeps other keys" "$(( r == 0 ))" "$out"
+verdict "install: links script and sets statusLine, keeps other keys" "$(( $? == 0 ))" "$out"
 backups() { find "$1" -name '*.bak-*' | wc -l; }
 before=$(backups "$c")
 inst "$c" >/dev/null
 verdict "install: re-running makes no new backup" "$(( $(backups "$c") == before ))"
 out=$(inst "$c" --uninstall)
 [[ -z $(cmd_of "$c") && ! -e $c/statusline.sh && $(jq -r .theme "$c/settings.json") == dark ]]
-r=$?; verdict "uninstall: removes statusLine and link, keeps other keys" "$(( r == 0 ))" "$out"
+verdict "uninstall: removes statusLine and link, keeps other keys" "$(( $? == 0 ))" "$out"
 
 c=$WORK/cfg-link; mkdir -p "$c" "$WORK/dotfiles"
 echo '{}' > "$WORK/dotfiles/settings.json"; chmod 644 "$WORK/dotfiles/settings.json"
 ln -s "$WORK/dotfiles/settings.json" "$c/settings.json"
 out=$(inst "$c")
 [[ -L $c/settings.json && $(jq -r '.statusLine.command' "$WORK/dotfiles/settings.json") == "$c/statusline.sh" ]]
-r=$?; verdict "install: symlinked settings.json stays a symlink" "$(( r == 0 ))" "$out"
+verdict "install: symlinked settings.json stays a symlink" "$(( $? == 0 ))" "$out"
 [[ -n $(find "$WORK/dotfiles/settings.json" -perm 644) ]]
-r=$?; verdict "install: settings.json keeps its permissions" "$(( r == 0 ))"
+verdict "install: settings.json keeps its permissions" "$(( $? == 0 ))"
 
 c=$WORK/cfg-own; mkdir -p "$c"; echo '{}' > "$c/settings.json"; echo mine > "$c/statusline.sh"
 out=$(inst "$c")
 bak=$(find "$c" -name 'statusline.sh.bak-*' | head -1)
 [[ -n $bak && $(cat "$bak") == mine && -L $c/statusline.sh ]]
-r=$?; verdict "install: backs up a user's own script before linking" "$(( r == 0 ))" "$out"
+verdict "install: backs up a user's own script before linking" "$(( $? == 0 ))" "$out"
 
 c=$WORK/cfg-other; mkdir -p "$c"
 echo '{"statusLine":{"type":"command","command":"/opt/other.sh"}}' > "$c/settings.json"
 echo mine > "$c/statusline.sh"
 out=$(inst "$c" --uninstall)
 [[ $(cmd_of "$c") == /opt/other.sh && $(cat "$c/statusline.sh") == mine ]]
-r=$?; verdict "uninstall: leaves someone else's statusline alone" "$(( r == 0 ))" "$out"
+verdict "uninstall: leaves someone else's statusline alone" "$(( $? == 0 ))" "$out"
 out=$(inst "$c")
 [[ $out == *"Replacing statusLine command '/opt/other.sh'"* ]]
-r=$?; verdict "install: warns when replacing another statusLine" "$(( r == 0 ))" "$out"
+verdict "install: warns when replacing another statusLine" "$(( $? == 0 ))" "$out"
 
 echo "── #12 performance"
 # Time only statusline.sh: the payload is prepared once, outside the loop.
