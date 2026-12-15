@@ -124,6 +124,7 @@ else
   RED=$'\e[31m' YEL=$'\e[33m' GRN=$'\e[32m' CYA=$'\e[36m' MAG=$'\e[35m' BLU=$'\e[34m'
 fi
 SEP=" ${D}│${R} "
+LQ='“' RQ='”'   # typographic quotes around the session name
 
 # colour for a 0-100 usage percentage (integer, guaranteed by the jq pass)
 level() {
@@ -152,7 +153,8 @@ git_info() {
   [[ -d $dir ]] || return 0
   now=${EPOCHSECONDS:-$(date +%s)}
   cache_dir="${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/claude-statusline-$UID"
-  mkdir -m 700 -p "$cache_dir" 2>/dev/null
+  # The parent (runtime or temp dir) already exists; without it, just don't cache.
+  [[ -d $cache_dir ]] || mkdir -m 700 "$cache_dir" 2>/dev/null
   # In a shared /tmp someone else could pre-create the directory (or a link):
   # only cache in a real directory we own.
   if [[ -d $cache_dir && ! -L $cache_dir && -O $cache_dir ]]; then
@@ -199,7 +201,7 @@ branch=$(git_info "${cwd:-$proj}")
 [[ -n $branch ]] && where+="${where:+ }${D}on${R} ${CYA}${branch}${R}"
 [[ -n $where ]] && l1+="${SEP}${where}"
 
-[[ -n $session ]] && l1+="${SEP}${D}“${session}”${R}"
+[[ -n $session ]] && l1+="${SEP}${D}${LQ}${session}${RQ}${R}"
 [[ $style != default ]] && l1+="${SEP}style:${style}"
 [[ -n $vim ]] && l1+="${SEP}${vim}"
 [[ -n $version ]] && l1+="${SEP}${D}v${version}${R}"
