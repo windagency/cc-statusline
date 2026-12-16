@@ -38,7 +38,7 @@ This code of conduct applies within all community spaces, and also applies when 
 
 ## Reporting
 
-Report behaviour that breaks this code privately to the maintainers listed in [MAINTAINERS.md](MAINTAINERS.md). On GitHub, open the comment, issue or pull request's **…** menu, choose **Report content**, then **Report to repository admins**. All reports will be reviewed and investigated promptly and fairly.
+Report behaviour that breaks this code privately to the maintainers listed in [MAINTAINERS.md](MAINTAINERS.md), by email to <damien@wind-agency.com>. All reports will be reviewed and investigated promptly and fairly.
 
 Maintainers are obliged to respect the privacy and security of the reporter of any incident.
 
