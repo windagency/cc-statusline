@@ -101,8 +101,8 @@ func (in Installer) save(doc *Document, original []byte) error {
 	p := in.settingsPath()
 	note := ""
 	if len(original) > 0 {
-		backup := p + ".bak-" + in.Now().Format("20060102150405")
-		if err := os.WriteFile(backup, original, 0o600); err != nil {
+		backup, err := writeBackup(p+".bak-"+in.Now().Format("20060102150405"), original)
+		if err != nil {
 			return err
 		}
 		note = " (backup: " + backup + ")"
@@ -120,6 +120,30 @@ func (in Installer) save(doc *Document, original []byte) error {
 	}
 	fmt.Fprintf(in.Out, "Settings:  %s%s\n", p, note)
 	return nil
+}
+
+// writeBackup writes a new backup file, never over an existing one: a
+// second change in the same second gets name-2, then name-3, and so on.
+func writeBackup(name string, content []byte) (string, error) {
+	for n := 1; n <= 100; n++ {
+		backup := name
+		if n > 1 {
+			backup = fmt.Sprintf("%s-%d", name, n)
+		}
+		f, err := os.OpenFile(backup, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if errors.Is(err, os.ErrExist) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		_, err = f.Write(content)
+		if cerr := f.Close(); err == nil {
+			err = cerr
+		}
+		return backup, err
+	}
+	return "", fmt.Errorf("too many backups named %s-*", name)
 }
 
 // bashDirect is install.sh's direct-mode command: bash '<path>/statusline.sh'.

@@ -301,3 +301,21 @@ func quoteJSON(s string) string {
 	writeString(&b, s)
 	return b.String()
 }
+
+func TestBackupsInTheSameSecondDontOverwriteEachOther(t *testing.T) {
+	f := newFixture(t)
+	f.write("settings.json", `{"theme":"dark"}`)
+	if err := f.installer().Install(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.installer().Uninstall(); err != nil {
+		t.Fatal(err)
+	}
+	backups := f.backups()
+	if len(backups) != 2 {
+		t.Fatalf("backups: %v", backups)
+	}
+	if got := f.read("settings.json.bak-20261216093000"); got != `{"theme":"dark"}` {
+		t.Errorf("the first backup was overwritten: %q", got)
+	}
+}
