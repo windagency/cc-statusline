@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # Tests for statusline.sh and install.sh. Usage: tests/run.sh
+# STATUSLINE_BIN=<path> tests/run.sh runs the rendering tests against the Go
+# program instead, skipping the bash-only ones (jq, the basic view, install.sh).
 # Bash 3.2 compatible, like the scripts under test. Touches nothing outside a
 # temporary directory: git cache and installer config are redirected there.
 # The tests read the status of [[ ]] conditions on purpose (verdict "$(( $? == 0 ))").
@@ -9,6 +11,8 @@ set -u
 cd "$(dirname "$0")/.." || exit 1
 ROOT=$PWD
 SCRIPT=$ROOT/statusline.sh
+BASH_VERSION_UNDER_TEST=1
+if [[ -n ${STATUSLINE_BIN:-} ]]; then SCRIPT=$STATUSLINE_BIN BASH_VERSION_UNDER_TEST=0; fi
 INSTALL=$ROOT/install.sh
 pass=0 fail=0
 
@@ -26,6 +30,12 @@ bad() {
 verdict() { if (( $2 )); then ok "$1"; else bad "$1" "${3:-}"; fi; }
 skipped=0
 skip() { skipped=$((skipped+1)); printf 'skip %s (%s)\n' "$1" "$2"; }
+# bash_only <section>: true when testing the script, else reports the skip.
+bash_only() {
+  (( BASH_VERSION_UNDER_TEST )) && return 0
+  skip "$1" "bash version only"; return 1
+}
+NOJQ='no-such-jq-command'
 
 # Platform quirks. Git Bash on Windows emulates POSIX permissions, and its
 # ln -s copies instead of linking unless Developer Mode is on.
@@ -33,6 +43,17 @@ case ${OSTYPE:-} in msys*|cygwin*|win*) WINDOWS=1 ;; *) WINDOWS=0 ;; esac
 touch "$WORK/.link-target"
 if ln -s "$WORK/.link-target" "$WORK/.link-probe" 2>/dev/null && [[ -L $WORK/.link-probe ]]; then
   SYMLINKS=1; else SYMLINKS=0; fi
+
+# native <path>: the path as a native Windows program reads it (C:/...),
+# when testing the Go program on Windows; unchanged otherwise.
+native() {
+  if (( WINDOWS && ! BASH_VERSION_UNDER_TEST )) && [[ $1 == /* ]] && command -v cygpath >/dev/null; then
+    cygpath -m "$1"
+  else
+    printf '%s' "$1"
+  fi
+}
+XDG_RUNTIME_DIR=$(native "$XDG_RUNTIME_DIR")
 
 # payload <fixture name | inline JSON>. Fixture epochs are re-anchored to "now"
 # so countdown assertions stay stable over time.
@@ -150,7 +171,7 @@ mkdir -p "$repo/sub" "$WORK/plain"
 git -C "$repo" init -q -b main
 git -C "$repo" -c user.name=test -c user.email=test@example.invalid -c commit.gpgsign=false \
   commit -q --allow-empty -m init
-ws() { jq -nc --arg c "$1" --arg p "${2:-$1}" '{model:{display_name:"x"},workspace:{current_dir:$c,project_dir:$p}}'; }
+ws() { jq -nc --arg c "$(native "$1")" --arg p "$(native "${2:-$1}")" '{model:{display_name:"x"},workspace:{current_dir:$c,project_dir:$p}}'; }
 
 check  "git: clean branch"        "$(ws "$repo")" "repo on main"
 refute "git: clean has no star"   "$(ws "$repo")" "main*"
@@ -209,10 +230,11 @@ check  "backslash subfolder"                  "$(ws 'C:\Users\me\proj\src\lib' '
 check  "trailing backslash"                   "$(ws 'C:\Users\me\proj\')" "x │ proj"
 refute "no backslashes in output"             "$(ws 'C:\Users\me\proj\src' 'C:\Users\me\proj')" '\'
 
+real_jq_cmd=$(command -v jq)
+if bash_only "CRLF output from jq"; then
 echo "── CRLF output from jq (as jq for Windows may print)"
 mkdir -p "$WORK/crlf-bin"
-real_jq=$(command -v jq)
-real_jq_cmd=$real_jq
+real_jq=$real_jq_cmd
 # A jq that ends every line with CRLF (printf, not sed: BSD sed has no \r).
 printf '#!/usr/bin/env bash\n"%s" "$@" | while IFS= read -r l; do printf "%%s\\r\\n" "$l"; done\n' \
   "$real_jq" > "$WORK/crlf-bin/jq"
@@ -220,17 +242,18 @@ chmod +x "$WORK/crlf-bin/jq"
 out=$(payload full | PATH="$WORK/crlf-bin:$PATH" NO_COLOR=1 STATUSLINE_GIT_TTL=0 "$SCRIPT" 2>&1)
 [[ $out != *$'\r'* && $out == *'$64.64'* && $out == *"Opus 5.5 · medium"* ]]
 verdict "CRLF from jq is ignored" "$(( $? == 0 ))" "$(printf '%s' "$out" | cat -v)"
+fi
 
 echo "── #13 colours"
 colours_reset "colour codes are reset on every line" "$(run_color full)"
 
-echo "── without jq (basic view)"
 case ${OSTYPE:-} in
   darwin*)            jq_hint='brew install jq' ;;
   msys*|cygwin*|win*) jq_hint='winget install jqlang.jq' ;;
   *)                  jq_hint='sudo apt install jq' ;;
 esac
-NOJQ='no-such-jq-command'
+if bash_only "without jq (basic view)"; then
+echo "── without jq (basic view)"
 nojq()   { payload "$1" | STATUSLINE_JQ=$NOJQ NO_COLOR=1 STATUSLINE_GIT_TTL=0 "$SCRIPT" 2>&1; }
 nocheck()  { expect nojq "$@"; }
 norefute() { reject nojq "$@"; }
@@ -288,11 +311,13 @@ j='{"model":{"id":"x"},"agent":{"name":"a\"}{","cwd":"/nested/wrong"},"list":[{"
 nocheck  "no jq: top-level cwd"            "$j" "x │ right"
 norefute "no jq: nested cwd is not used"   "$j" "wrong"
 norefute "no jq: only a nested cwd: no folder" '{"model":{"id":"x"},"agent":{"cwd":"/nested/wrong"}}' "wrong" "│"
+fi
 
 echo "── both views share the cost code"
 # A threshold must be a plain decimal in both views: 1e1 falls back to 50,
 # so $20 is yellow (over the default warn of 10), not red.
-for v in jq nojq; do
+views='jq nojq'; (( BASH_VERSION_UNDER_TEST )) || views=jq
+for v in $views; do
   if [[ $v == jq ]]; then j=$real_jq_cmd; else j=$NOJQ; fi
   out=$(payload '{"model":{"id":"x"},"cost":{"total_cost_usd":20}}' \
         | env -u NO_COLOR STATUSLINE_JQ=$j STATUSLINE_COST_CRIT=1e1 STATUSLINE_GIT_TTL=0 "$SCRIPT")
@@ -312,11 +337,13 @@ payload "$(ws "$repo")" | PATH="$WORK/date-bin:$PATH" NO_COLOR=1 STATUSLINE_GIT_
 
 # A jq that is installed but can't run the program (broken install, no regex
 # support, wrong STATUSLINE_JQ) also gets the basic view, not "unreadable input".
+if bash_only "broken jq: basic view with a hint"; then
 mkdir -p "$WORK/broken-bin"
 printf '#!/usr/bin/env bash\nexit 3\n' > "$WORK/broken-bin/jq"; chmod +x "$WORK/broken-bin/jq"
 out=$(payload full | STATUSLINE_JQ=$WORK/broken-bin/jq NO_COLOR=1 STATUSLINE_GIT_TTL=0 "$SCRIPT" 2>&1); rc=$?
 [[ $rc == 0 && $out == *"Opus 5.5 │ demo-project"* && $out == *'$64.64'* && $out == *"jq failed"*"$jq_hint"* ]]
 verdict "broken jq: basic view with a hint" "$(( $? == 0 ))" "$out"
+fi
 out=$(printf '{"model":' | NO_COLOR=1 "$SCRIPT" 2>&1)
 [[ $out == "statusline: unreadable input" ]]; verdict "working jq, truncated input: unreadable input" "$(( $? == 0 ))" "$out"
 
@@ -326,8 +353,10 @@ big=$(payload full | jq -c '.extra = [range(4000) | {a: "xxxxxxxxxxxx", b: .}] |
 TIMEFORMAT=%3R
 secs=$( { time (printf '%s' "$big" | STATUSLINE_JQ=$NOJQ NO_COLOR=1 STATUSLINE_GIT_TTL=0 "$SCRIPT" >/dev/null); } 2>&1 )
 ms=$(( 10#${secs//[.,]/} ))
-verdict "no jq: a ${#big}-byte payload renders in ${ms}ms (limit 2000ms)" "$(( ms < 2000 ))"
+label='no jq: '; (( BASH_VERSION_UNDER_TEST )) || label=''
+verdict "${label}a ${#big}-byte payload renders in ${ms}ms (limit 2000ms)" "$(( ms < 2000 ))"
 
+if bash_only "installer (install.sh)"; then
 echo "── #2-#4 installer"
 # INST_MODE picks the install mode (link or direct); empty means the platform default.
 inst() { CLAUDE_CONFIG_DIR=$1 CC_STATUSLINE_INSTALL_MODE=${INST_MODE-link} "$INSTALL" "${@:2}" 2>&1; }
@@ -341,6 +370,17 @@ verdict "install: unknown option exits 2" "$(( rc == 2 ))" "$out"
 out=$(inst "$c" --help); rc=$?
 [[ $rc == 0 && $out == *--uninstall* && -z $(cmd_of "$c") ]]; verdict "install: --help only prints usage" "$(( $? == 0 ))" "$out"
 out=$(inst "$c" --uninstall extra); verdict "install: extra argument exits 2" "$(( $? == 2 ))" "$out"
+
+# The bash version is deprecated: installing it says so and points to the
+# program; the statusline itself shows nothing.
+dep=$WORK/cfg-deprecated; mkdir -p "$dep"
+out=$(INST_MODE=direct inst "$dep"); rc=$?
+[[ $rc == 0 && $out == *"install.sh is deprecated"*"cc-statusline install"* && $(cmd_of "$dep") == "bash '"* ]]
+verdict "install: says the bash version is deprecated" "$(( $? == 0 ))" "$out"
+out=$(inst "$dep" --help)
+[[ $out == *deprecated* ]]; verdict "install: --help says it is deprecated" "$(( $? == 0 ))" "$out"
+out=$(run full)
+[[ $out != *deprecated* ]]; verdict "the statusline itself shows no deprecation notice" "$(( $? == 0 ))" "$out"
 out=$(INST_MODE=copy inst "$c"); rc=$?
 [[ $rc == 2 && -z $(cmd_of "$c") ]]; verdict "install: invalid mode exits 2 and changes nothing" "$(( $? == 0 ))" "$out"
 
@@ -375,6 +415,32 @@ verdict "uninstall: leaves someone else's statusline alone" "$(( $? == 0 ))" "$o
 out=$(INST_MODE=direct inst "$c")
 [[ $out == *"Replacing statusLine command '/opt/other.sh'"* ]]
 verdict "install: warns when replacing another statusLine" "$(( $? == 0 ))" "$out"
+
+# Backups are stamped to the second: a second change in the same second
+# must not overwrite the first backup (a frozen date makes it the same second).
+# Direct mode: it needs no symlinks, so it runs on Windows too.
+mkdir -p "$WORK/frozen-date"
+printf '#!/usr/bin/env bash\necho 20261216093000\n' > "$WORK/frozen-date/date"
+chmod +x "$WORK/frozen-date/date"
+c=$WORK/cfg-same-second; mkdir -p "$c"; echo '{"theme":"dark"}' > "$c/settings.json"
+PATH="$WORK/frozen-date:$PATH" INST_MODE=direct inst "$c" >/dev/null
+out=$(PATH="$WORK/frozen-date:$PATH" INST_MODE=direct inst "$c" --uninstall)
+[[ $(backups "$c") -eq 2 && $(cat "$c/settings.json.bak-20261216093000") == '{"theme":"dark"}' ]]
+verdict "install: backups in the same second don't overwrite each other" "$(( $? == 0 ))" "$out"
+
+# The Go program, wherever it is, counts as this statusline: switching back
+# to the script doesn't warn, and uninstall removes either version.
+for prog in /opt/homebrew/bin/cc-statusline "'C:/Program Files/cc-statusline/cc-statusline.exe'"; do
+  c=$WORK/cfg-go; rm -rf "$c"; mkdir -p "$c"
+  jq -n --arg p "$prog" '{statusLine: {type: "command", command: $p}}' > "$c/settings.json"
+  out=$(INST_MODE=direct inst "$c")
+  [[ $out != *Replacing* && $(cmd_of "$c") == "bash '"* ]]
+  verdict "install: takes over from the Go program quietly ($prog)" "$(( $? == 0 ))" "$out"
+  jq -n --arg p "$prog" '{statusLine: {type: "command", command: $p}}' > "$c/settings.json"
+  out=$(inst "$c" --uninstall)
+  [[ -z $(cmd_of "$c") ]]
+  verdict "uninstall: removes the Go program's statusLine ($prog)" "$(( $? == 0 ))" "$out"
+done
 
 echo "── installer, direct mode (the Windows default)"
 win_script=$SCRIPT
@@ -449,6 +515,7 @@ else
   [[ -n $bak && $(cat "$bak") == mine && -L $c/statusline.sh ]]
   verdict "install: backs up a user's own script before linking" "$(( $? == 0 ))" "$out"
 fi
+fi
 
 echo "── #12 performance"
 # Time only statusline.sh: the payload is prepared once, outside the loop.
@@ -465,18 +532,20 @@ time_ms() {  # time_ms <command...>: average ms over 10 runs fed $body
 # `bash <path>` on Windows (direct mode).
 if (( WINDOWS )); then budget=250; else budget=100; fi
 floor=$(time_ms bash -c 'jq -r .model.id >/dev/null')
-if (( WINDOWS )); then
+if (( WINDOWS && BASH_VERSION_UNDER_TEST )); then
   avg=$(NO_COLOR=1 STATUSLINE_GIT_TTL=0 time_ms bash "$SCRIPT")
 else
   avg=$(NO_COLOR=1 STATUSLINE_GIT_TTL=0 time_ms "$SCRIPT")
 fi
 verdict "perf avg ${avg}ms (budget ${budget}ms; starting bash and jq alone: ${floor}ms)" "$(( avg < budget ))"
-if (( WINDOWS )); then
-  avg=$(NO_COLOR=1 STATUSLINE_GIT_TTL=0 STATUSLINE_JQ=no-such-jq-command time_ms bash "$SCRIPT")
-else
-  avg=$(NO_COLOR=1 STATUSLINE_GIT_TTL=0 STATUSLINE_JQ=no-such-jq-command time_ms "$SCRIPT")
+if bash_only "perf without jq"; then
+  if (( WINDOWS )); then
+    avg=$(NO_COLOR=1 STATUSLINE_GIT_TTL=0 STATUSLINE_JQ=no-such-jq-command time_ms bash "$SCRIPT")
+  else
+    avg=$(NO_COLOR=1 STATUSLINE_GIT_TTL=0 STATUSLINE_JQ=no-such-jq-command time_ms "$SCRIPT")
+  fi
+  verdict "perf without jq avg ${avg}ms (budget ${budget}ms)" "$(( avg < budget ))"
 fi
-verdict "perf without jq avg ${avg}ms (budget ${budget}ms)" "$(( avg < budget ))"
 
 echo "── $pass passed, $fail failed, $skipped skipped"
 (( fail == 0 ))

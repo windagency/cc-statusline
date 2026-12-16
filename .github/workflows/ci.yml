@@ -53,7 +53,7 @@ jobs:
         run: |
           command -v jq >/dev/null || choco install -y --no-progress jq
           git config --get core.autocrlf || true
-          if grep -q $'\r' statusline.sh install.sh tests/run.sh; then
+          if grep -q $'\r' statusline.sh install.sh tests/run.sh tests/compare.sh; then
             echo "::error::scripts were checked out with CRLF line endings"; exit 1
           fi
 
@@ -78,7 +78,26 @@ jobs:
           tar -xJf "$archive" -C "$RUNNER_TEMP"
           sc="$RUNNER_TEMP/shellcheck-$SHELLCHECK_VERSION/shellcheck"
           "$sc" --version | head -2
-          "$sc" --severity=warning statusline.sh install.sh tests/run.sh
+          "$sc" --severity=warning statusline.sh install.sh tests/run.sh tests/compare.sh dev/run.sh
 
       - name: Test
         run: tests/run.sh
+
+      # The Go program: pinned to a commit, the version read from go.mod.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Go vet and unit tests
+        run: |
+          test -z "$(gofmt -l .)" || { gofmt -l .; echo "::error::run gofmt"; exit 1; }
+          go vet ./...
+          go test ./...
+
+      - name: Acceptance and side-by-side check on the Go program
+        run: |
+          bin="$RUNNER_TEMP/cc-statusline"
+          [[ $RUNNER_OS == Windows ]] && bin+=.exe
+          go build -o "$bin" ./cmd/cc-statusline
+          STATUSLINE_BIN=$bin tests/run.sh
+          tests/compare.sh "$bin"

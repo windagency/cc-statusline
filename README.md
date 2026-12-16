@@ -8,11 +8,73 @@ ctx ▰▰▱▱▱▱▱▱▱▱ 18% 71k/1M │ ● cache 59m left ttl 1h · h
 $0.81 │ ⏱ 16m (api 2m) │ 5h ▱▱▱▱▱ 6% ↻4h35m │ 7d ▰▰▱▱▱ 35% ↻3d19h
 ```
 
-## Install
+It comes in two versions that show exactly the same thing:
 
-Requires `bash` (3.2 or later), `jq` and `git` (2.28 or later). Works on Linux, macOS, WSL and Windows with Git Bash.
+| Version | Needs | Status |
+|---|---|---|
+| `cc-statusline`, a single program | Nothing else; `git` is optional | Recommended |
+| `statusline.sh`, a bash script | `bash`, `jq` and `git` | Deprecated: it keeps working until it is retired |
 
-`jq` usually needs installing: `brew install jq` on macOS, `sudo apt install jq` or your package manager on Linux, `winget install jqlang.jq` on Windows. The installer needs it and stops with that hint if it's missing. If the statusline itself can't find jq, it falls back to a basic view instead of failing:
+## Install the program
+
+Release downloads aren't published yet, so for now build it from this repo. With Go 1.27 or later:
+
+```sh
+go build -o ~/.local/bin/cc-statusline ./cmd/cc-statusline   # any folder on your PATH
+cc-statusline install
+```
+
+Without Go, build it in the [development container](#development), which needs only Docker. Set `GOOS` to `linux`, `darwin` or `windows` and `GOARCH` to `amd64` or `arm64` for your machine:
+
+```sh
+dev/run.sh env GOOS=darwin GOARCH=arm64 go build -o bin/cc-statusline ./cmd/cc-statusline
+```
+
+Then move `bin/cc-statusline` to a folder on your `PATH` and run `cc-statusline install`.
+
+```sh
+cc-statusline install     # sets statusLine in ~/.claude/settings.json
+cc-statusline uninstall   # removes it, leaving any other statusline alone
+cc-statusline version
+cc-statusline help
+```
+
+The statusline is active in every session on its next render; there's nothing to restart.
+
+<details>
+<summary>What <code>install</code> changes, and switching from the bash script</summary>
+
+`install` writes the program's path as found on your `PATH`, such as Homebrew's `bin/cc-statusline`, rather than the versioned folder it really lives in, so upgrades don't break the setting. The path uses forward slashes and is quoted if it holds spaces; on Windows, a folder without spaces is safest.
+
+It edits `settings.json` the way the bash installer does:
+
+- Your other keys stay in their order, with numbers spelled as you wrote them.
+- The file is backed up before it changes, and only when it changes. Two backups in the same second get `-2`, `-3` rather than overwriting each other.
+- A symlinked `settings.json` (dotfiles) stays a symlink and keeps its permissions.
+- A missing or empty `settings.json` starts as `{}`. One that isn't a single JSON object stops the installer without changing anything.
+- If another statusline is configured, it says it's replacing it. `uninstall` never creates a file and only removes this statusline.
+- It respects `CLAUDE_CONFIG_DIR`.
+
+Coming from the bash script, just run `cc-statusline install`. It recognises the script's setup as its own, replaces it without a warning and removes the old `~/.claude/statusline.sh` link. To go back, run `./install.sh`, which recognises the program the same way.
+
+</details>
+
+## Install the bash script (deprecated)
+
+The script keeps working, unchanged, until it is retired; new users should prefer the program. It requires `bash` (3.2 or later), `jq` and `git` (2.28 or later), and works on Linux, macOS, WSL and Windows with Git Bash.
+
+```sh
+./install.sh              # symlinks ~/.claude/statusline.sh to this repo and sets statusLine in ~/.claude/settings.json
+./install.sh --uninstall  # removes both
+./install.sh --help
+```
+
+`jq` usually needs installing: `brew install jq` on macOS, `sudo apt install jq` or your package manager on Linux, `winget install jqlang.jq` on Windows. The installer stops with that hint if it's missing.
+
+<details>
+<summary>The basic view without jq, the installer's safeguards, and Windows</summary>
+
+If the statusline can't find jq, it falls back to a basic view instead of failing:
 
 ```
 Opus 5.5 │ claude-statusline on main*
@@ -22,28 +84,22 @@ jq not found · basic view · for the full statusline: brew install jq
 
 It also falls back to the basic view, saying `jq failed`, if jq is installed but can't run (a broken install, or a wrong `STATUSLINE_JQ`). The basic view reads a few known fields in pure bash rather than parsing the JSON properly, so `\uXXXX` escapes in names appear as typed.
 
-```sh
-./install.sh              # symlinks ~/.claude/statusline.sh to this repo and sets statusLine in ~/.claude/settings.json
-./install.sh --uninstall  # removes both
-./install.sh --help
-```
+The installer backs up `settings.json` before changing it and leaves your other keys alone. It writes through a symlinked `settings.json`, so dotfiles setups keep working. If `~/.claude/statusline.sh` is a script of your own, it's moved to a `.bak-` file first. If another statusline is configured, the installer says it's replacing it; `--uninstall` only removes the statusline if it's this one (the script or the program). An unknown option, or a `settings.json` that isn't a single JSON object, stops the installer without changing anything. An empty `settings.json` is treated as `{}`. Because `~/.claude/statusline.sh` is a symlink, edits to `statusline.sh` here apply to every session on its next render. If you move this repo, run the installer again. It respects `CLAUDE_CONFIG_DIR`.
 
-The installer backs up `settings.json` before changing it and leaves your other keys alone. It writes through a symlinked `settings.json`, so dotfiles setups keep working. If `~/.claude/statusline.sh` is a script of your own, it's moved to a `.bak-` file first. If another statusline is configured, the installer says it's replacing it; `--uninstall` only removes the statusline if it's this one. An unknown option, or a `settings.json` that isn't a single JSON object, stops the installer without changing anything. An empty `settings.json` is treated as `{}`. Because `~/.claude/statusline.sh` is a symlink, edits to `statusline.sh` here apply to every session on its next render. If you move this repo, run the installer again. It respects `CLAUDE_CONFIG_DIR`.
-
-### Windows
-
-Claude Code runs statusline commands through Git Bash when it's installed, so you need [Git for Windows](https://git-scm.com/download/win) and `jq` (`winget install jqlang.jq`). Without Git Bash, Claude Code falls back to PowerShell, which can't run this script. Under WSL, follow the Linux instructions.
+**Windows.** Claude Code runs statusline commands through Git Bash when it's installed, so you need [Git for Windows](https://git-scm.com/download/win) and `jq` (`winget install jqlang.jq`). Without Git Bash, Claude Code falls back to PowerShell, which can't run this script. Under WSL, follow the Linux instructions.
 
 Run `./install.sh` from Git Bash. Git Bash's `ln -s` copies files instead of linking them, so on Windows the installer doesn't create `~/.claude/statusline.sh`. Instead it sets the command to `bash 'C:/path/to/this/repo/statusline.sh'`, so edits here still apply on the next render. To choose the mode yourself, set `CC_STATUSLINE_INSTALL_MODE=link` or `direct`.
 
 The repo's `.gitattributes` keeps the scripts' line endings as LF even with `core.autocrlf=true`. If you cloned before that file existed and see `$'\r': command not found`, commit or stash your changes, then run `git rm --cached -r . && git reset --hard`; it rewrites every file in the working tree.
+
+</details>
 
 ## What each segment means
 
 | Segment | Source field | Why watch it |
 |---|---|---|
 | `Opus 5.5 · medium · think ⚡fast` | `model`, `effort`, `thinking`, `fast_mode` | Model, effort and fast mode are the biggest cost multipliers |
-| `project/subdir on branch*` | `workspace`, git | `*` = uncommitted changes. Git results are cached for 5s |
+| `project/subdir on branch*` | `workspace`, git | `*` = uncommitted changes. Git results are cached for 5s. Without git, the program still shows the branch, but no `*` |
 | `“Session name”` | `session_name` | Helps you tell parallel sessions apart |
 | `ctx ▰▰▱ 18% 71k/1M` | `context_window` | Green under 50%, yellow under 80%, red at 80% or more. Compact or clear before it turns red |
 | `>200k` | `exceeds_200k_tokens` | Long-context pricing applies past 200k on some models |
@@ -66,18 +122,47 @@ Set these environment variables in your shell profile:
 | `STATUSLINE_COST_CRIT` | `50` | Session cost (USD) at which the cost turns red |
 | `STATUSLINE_GIT_TTL` | `5` | How many seconds git status stays cached |
 | `NO_COLOR` | unset | Turns off ANSI colours |
-| `STATUSLINE_JQ` | `jq` | The jq command to use, for example a full path to `jq.exe` that isn't on `PATH`. Used by the installer too |
+| `CLAUDE_CONFIG_DIR` | `~/.claude` | Where the installers find `settings.json` |
+| `STATUSLINE_JQ` | `jq` | Bash script only: the jq command to use, for example a full path to `jq.exe` that isn't on `PATH`. Used by `install.sh` too |
 
 The cost is always shown with a decimal point, whatever your locale. Its colour follows the amount shown, rounded to the cent. A threshold must be a plain decimal such as `12.5`; anything else, including `1e1` or a negative number, falls back to its default. A negative cost shows as `$0.00`.
 
 ## Development
 
+Everything runs in a Docker container, so the host needs only Docker: no Go, modules or caches are installed on it. `dev/run.sh` builds the image (`dev/Dockerfile`, Go pinned by version and digest), mounts only this repo and runs offline unless `DEV_NETWORK=1`.
+
 ```sh
-tests/run.sh   # rendering, git, installer and performance tests (budget 100ms, 250ms on Windows; about 10ms on Linux)
+dev/run.sh go test ./...                                      # Go unit tests
+dev/run.sh go build -o bin/cc-statusline ./cmd/cc-statusline  # build the program
+dev/run.sh tests/run.sh                                       # the bash script's tests
+dev/run.sh env STATUSLINE_BIN=bin/cc-statusline tests/run.sh  # the shared tests, on the program
+dev/run.sh tests/compare.sh bin/cc-statusline                 # both versions side by side
+dev/run.sh go test ./internal/render -run '^$' -fuzz FuzzRender -fuzztime 60s
 ```
 
-The tests only touch a temporary directory: the git cache and the installer's config directory are redirected there. CI runs `shellcheck` (pinned to v0.11.0, on Linux) and the tests on Ubuntu, on macOS under the system bash 3.2, and on Windows under Git Bash. So avoid bash 4+ features such as associative arrays and `mapfile`. Starting a process is slow on Windows, so a render only starts `jq` and, when its cache is stale, `git`. (The basic view on bash older than 5, such as macOS's 3.2, also starts `date`, since it has no `jq` to tell the time.) The tests cover the basic view by pointing `STATUSLINE_JQ` at a command that doesn't exist. Helpers set variables rather than being called through `$(...)`, which would start a subshell.
+| Path | Holds |
+|---|---|
+| `cmd/cc-statusline` | The command: rendering, `install`, `uninstall`, `version` |
+| `internal/payload` | Tolerant reading of Claude Code's JSON, with the same rules as the script's jq |
+| `internal/render` | Segments, colours, sizes, durations, cost and the three lines |
+| `internal/gitinfo` | Git status, its cache, and the `.git/HEAD` fallback |
+| `internal/settings` | Editing `settings.json` in order, install and uninstall |
+| `statusline.sh`, `install.sh` | The deprecated bash version |
+| `tests/run.sh`, `tests/compare.sh`, `tests/fixtures/` | Acceptance tests, the side-by-side check, sample payloads |
 
-The fixtures in `tests/fixtures/` are sanitised copies of a real payload from Claude Code 2.1.3xx. To see what your version sends, point `statusLine.command` at `tee /tmp/sl.json` for a moment.
+Until the script is retired, a change to what the statusline shows goes into both versions in the same pull request: `tests/compare.sh` renders the fixtures and 300 generated payloads with both and fails on any difference. The script gets fixes only, no new features.
+
+<details>
+<summary>Maintainer notes</summary>
+
+**CI.** Every push to a pull request runs on Ubuntu, on macOS under the system bash 3.2, and on Windows under Git Bash: `shellcheck` (pinned to v0.11.0, on Linux), the script's tests, `gofmt`, `go vet`, the Go tests, then the shared tests and the side-by-side check on the built program. On Windows the tests give the program `C:/` paths, as Claude Code does, since a native program can't read Git Bash's `/d/...` paths.
+
+**Tests.** They only touch a temporary directory: the git cache and the installers' config folder are redirected there. Render budget: 100ms, or 250ms on Windows. The script takes about 10ms on Linux and 90ms on Windows; the program takes 2ms and 15ms. The fixtures in `tests/fixtures/` are sanitised copies of a real payload from Claude Code 2.1.3xx. To see what your version sends, point `statusLine.command` at `tee /tmp/sl.json` for a moment.
+
+**Shared between the versions.** Both read the same settings and cache git status in the same files (`${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/claude-statusline-<uid>`, private, never a symlink). The program writes `settings.json` byte for byte as jq does, so switching installers doesn't reformat it. Where the script's jq fails on a wrongly typed field, such as `"model": "x"`, and prints `statusline: unreadable input`, the program just drops that segment.
+
+**The bash script.** It must stay bash 3.2 compatible, so avoid bash 4+ features such as associative arrays and `mapfile`. Starting a process is slow on Windows, so a render only starts `jq` and, when its cache is stale, `git`. (The basic view on bash older than 5, such as macOS's 3.2, also starts `date`, since it has no `jq` to tell the time.) The tests cover the basic view by pointing `STATUSLINE_JQ` at a command that doesn't exist. Helpers set variables rather than being called through `$(...)`, which would start a subshell.
+
+</details>
 
 **Known limitation:** Claude Code only re-renders the statusline on session events such as messages, tool calls and mode changes. While you're idle, the countdowns (`cache … left`, `↻`) stay frozen until the next event.

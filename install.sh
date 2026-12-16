@@ -5,9 +5,13 @@
 #   ./install.sh --help        show this help
 # On Windows (Git Bash) there is no link: settings.json runs this repo's
 # script directly with `bash`. Force a mode with CC_STATUSLINE_INSTALL_MODE.
+# This script is deprecated: the cc-statusline program replaces it (see README).
 set -euo pipefail
 
-usage() { sed -n '2,7s/^# \{0,1\}//p' "$0"; }
+usage() { sed -n '2,8s/^# \{0,1\}//p' "$0"; }
+DEPRECATED="Note: install.sh is deprecated. The cc-statusline program replaces it:
+install the program, then run \`cc-statusline install\` (see the README).
+This script keeps working until it is retired."
 
 action=install
 case ${1:-} in
@@ -68,6 +72,14 @@ if [[ -s $SETTINGS ]] \
   exit 1
 fi
 
+# backup_name <path>: sets BACKUP to <path>.bak-<stamp>, or -2, -3... when
+# taken: two changes in the same second must not overwrite a backup.
+backup_name() {
+  local n=1
+  BACKUP=$1.bak-$STAMP
+  while [[ -e $BACKUP || -L $BACKUP ]]; do n=$((n + 1)); BACKUP=$1.bak-$STAMP-$n; done
+}
+
 tmp=$(mktemp)
 trap 'rm -f "$tmp"' EXIT
 
@@ -77,9 +89,10 @@ trap 'rm -f "$tmp"' EXIT
 update_settings() {
   "$JQ" "$@" "$SETTINGS" > "$tmp"
   cmp -s "$tmp" "$SETTINGS" && return 0
-  cp "$SETTINGS" "$SETTINGS.bak-$STAMP"
+  backup_name "$SETTINGS"
+  cp "$SETTINGS" "$BACKUP"
   cat "$tmp" > "$SETTINGS"
-  echo "Settings:  $SETTINGS (backup: $SETTINGS.bak-$STAMP)"
+  echo "Settings:  $SETTINGS (backup: $BACKUP)"
 }
 
 is_our_link() { [[ -L $TARGET && $(readlink "$TARGET") == "$SOURCE" ]]; }
@@ -87,8 +100,13 @@ is_our_link() { [[ -L $TARGET && $(readlink "$TARGET") == "$SOURCE" ]]; }
 current=''
 [[ -s $SETTINGS ]] && current=$("$JQ" -r '.statusLine.command // empty' "$SETTINGS")
 current=${current%$'\r'}   # jq for Windows may print CRLF
-# Either mode's command counts as ours, so uninstall works whichever mode installed.
-is_ours_cmd() { [[ $1 == "$TARGET" || $1 == "$DIRECT_COMMAND" ]]; }
+# Either mode's command counts as ours, so uninstall works whichever mode
+# installed; so does the Go program (cc-statusline) at any path, quoted or not.
+is_ours_cmd() {
+  local name=${1//\'/}
+  name=${name##*/}
+  [[ $1 == "$TARGET" || $1 == "$DIRECT_COMMAND" || $name == cc-statusline || $name == cc-statusline.exe ]]
+}
 
 if [[ $action == uninstall ]]; then
   if [[ -n $current ]] && is_ours_cmd "$current"; then
@@ -112,8 +130,9 @@ fi
 if [[ $MODE == link ]]; then
   # Never overwrite a real script the user keeps at the target path.
   if [[ -e $TARGET && ! -L $TARGET ]]; then
-    mv "$TARGET" "$TARGET.bak-$STAMP"
-    echo "Moved your existing $TARGET to $TARGET.bak-$STAMP"
+    backup_name "$TARGET"
+    mv "$TARGET" "$BACKUP"
+    echo "Moved your existing $TARGET to $BACKUP"
   elif [[ -L $TARGET ]] && ! is_our_link; then
     echo "Replacing link $TARGET -> $(readlink "$TARGET")"
   fi
@@ -125,3 +144,5 @@ else
 fi
 update_settings --arg cmd "$COMMAND" '.statusLine = {type: "command", command: $cmd, padding: 0}'
 echo "Active in all sessions on their next render; no restart needed."
+echo
+echo "$DEPRECATED"

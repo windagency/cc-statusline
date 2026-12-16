@@ -1,0 +1,141 @@
+package render
+
+import (
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/windagency/cc-statusline/internal/payload"
+)
+
+// fullNow is the moment tests/fixtures/full.json was captured: its cache
+// expires 2850s later, its limits reset 8010s and 309630s later.
+const fullNow = 1797294811
+
+func options(git func(string) string) Options {
+	if git == nil {
+		git = func(string) string { return "" }
+	}
+	return Options{Style: NewStyle(false), WarnCents: 1000, CritCents: 5000, Now: fullNow, Git: git}
+}
+
+func renderJSON(t *testing.T, js string, opts Options) string {
+	t.Helper()
+	v, err := payload.Parse(strings.NewReader(js))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return Render(v, opts)
+}
+
+func fixture(t *testing.T, name string) string {
+	t.Helper()
+	b, err := os.ReadFile("../../tests/fixtures/" + name + ".json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+func TestRenderFullFixture(t *testing.T) {
+	git := func(dir string) string {
+		if dir != "/tmp/demo-project" {
+			t.Errorf("git asked about %q", dir)
+		}
+		return "main*"
+	}
+	want := "Opus 5.5 · medium · think │ demo-project on main* │ “Demo session” │ v2.1.334\n" +
+		"ctx ▰▰▱▱▱▱▱▱▱▱ 16% 161k/1M │ ● cache 47m left ttl 1h · hit 98% │ +180 -2\n" +
+		"$64.64 │ ⏱ 2d22h (api 1h15m) │ 5h ▱▱▱▱▱ 5% ↻2h13m │ 7d ▰▰▱▱▱ 35% ↻3d14h\n"
+	if got := renderJSON(t, fixture(t, "full"), options(git)); got != want {
+		t.Errorf("got:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func TestRenderMinimalFixture(t *testing.T) {
+	want := "Sonnet 5.5 │ tmp │ v1.0.0\n" +
+		"ctx ▱▱▱▱▱▱▱▱▱▱ – │ +0 -0\n" +
+		"$0.00 │ ⏱ 1s (api 0s)\n"
+	if got := renderJSON(t, fixture(t, "minimal"), options(nil)); got != want {
+		t.Errorf("got:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func TestRenderEmptyObject(t *testing.T) {
+	want := "?\nctx ▱▱▱▱▱▱▱▱▱▱ – │ +0 -0\n"
+	if got := renderJSON(t, `{}`, options(nil)); got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+func TestRenderLineOneExtras(t *testing.T) {
+	js := `{"model":{"id":"m"},"fast_mode":true,"agent":{"name":"rev"},"vim":{"mode":"NORMAL"},` +
+		`"output_style":{"name":"Explanatory"},"cwd":"C:\\w\\proj\\sub","workspace":{"project_dir":"C:\\w\\proj"}}`
+	got := strings.SplitN(renderJSON(t, js, options(nil)), "\n", 2)[0]
+	want := "m ⚡fast · agent:rev │ proj/sub │ style:Explanatory │ NORMAL"
+	if got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+func TestRenderWhere(t *testing.T) {
+	cases := []struct{ js, want string }{
+		{`{"workspace":{"current_dir":"/a/proj","project_dir":"/a/proj"}}`, "proj"},
+		{`{"workspace":{"current_dir":"/a/proj/x/y","project_dir":"/a/proj"}}`, "proj/x/y"},
+		{`{"workspace":{"current_dir":"/b/other","project_dir":"/a/proj"}}`, "other"},
+		{`{"workspace":{"current_dir":"/a/projects","project_dir":"/a/proj"}}`, "projects"},
+		{`{"cwd":"/c/old"}`, "old"},
+	}
+	for _, c := range cases {
+		line := strings.SplitN(renderJSON(t, c.js, options(nil)), "\n", 2)[0]
+		if want := "? │ " + c.want; line != want {
+			t.Errorf("%s: got %q, want %q", c.js, line, want)
+		}
+	}
+}
+
+func TestRenderBranchWithoutFolder(t *testing.T) {
+	// git_info falls back to the project when there is no cwd.
+	line := strings.SplitN(renderJSON(t, `{}`, options(func(string) string { return "dev" })), "\n", 2)[0]
+	if line != "? │ on dev" {
+		t.Errorf("got %q", line)
+	}
+}
+
+func TestRenderContextDetails(t *testing.T) {
+	js := `{"context_window":{"used_percentage":"91.7","context_window_size":200000,` +
+		`"current_usage":{"input_tokens":"150000","cache_read_input_tokens":32000}},"exceeds_200k_tokens":true}`
+	line := strings.Split(renderJSON(t, js, options(nil)), "\n")[1]
+	if want := "ctx ▰▰▰▰▰▰▰▰▰▱ 91% 182k/200k >200k │ +0 -0"; line != want {
+		t.Errorf("got %q, want %q", line, want)
+	}
+}
+
+func TestRenderColdCache(t *testing.T) {
+	js := `{"prompt_cache":{"warm":false,"recache_tokens_if_cold":161103,"ttl":"5m"}}`
+	line := strings.Split(renderJSON(t, js, options(nil)), "\n")[1]
+	if want := "ctx ▱▱▱▱▱▱▱▱▱▱ – │ ○ cache cold (re-cache 161k) ttl 5m │ +0 -0"; line != want {
+		t.Errorf("got %q, want %q", line, want)
+	}
+}
+
+func TestRenderStripsControlCharacters(t *testing.T) {
+	out := renderJSON(t, `{"model":{"display_name":"Op\u001b[31mus"},"session_name":"a\u0007b"}`, options(nil))
+	if strings.ContainsAny(out, "\x1b\x07") {
+		t.Errorf("control character in %q", out)
+	}
+}
+
+func TestRenderColoursEveryLineAndResets(t *testing.T) {
+	opts := options(nil)
+	opts.Style = NewStyle(true)
+	out := renderJSON(t, fixture(t, "full"), opts)
+	for _, line := range strings.Split(strings.TrimSuffix(out, "\n"), "\n") {
+		if !strings.Contains(line, "\x1b[") {
+			t.Errorf("no colour in %q", line)
+		}
+		if tail := line[strings.LastIndex(line, "\x1b[0m")+4:]; strings.Contains(tail, "\x1b[") {
+			t.Errorf("colour left open in %q", line)
+		}
+	}
+}
