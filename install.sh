@@ -87,8 +87,13 @@ is_our_link() { [[ -L $TARGET && $(readlink "$TARGET") == "$SOURCE" ]]; }
 current=''
 [[ -s $SETTINGS ]] && current=$("$JQ" -r '.statusLine.command // empty' "$SETTINGS")
 current=${current%$'\r'}   # jq for Windows may print CRLF
-# Either mode's command counts as ours, so uninstall works whichever mode installed.
-is_ours_cmd() { [[ $1 == "$TARGET" || $1 == "$DIRECT_COMMAND" ]]; }
+# Either mode's command counts as ours, so uninstall works whichever mode
+# installed; so does the Go program (cc-statusline) at any path, quoted or not.
+is_ours_cmd() {
+  local name=${1//\'/}
+  name=${name##*/}
+  [[ $1 == "$TARGET" || $1 == "$DIRECT_COMMAND" || $name == cc-statusline || $name == cc-statusline.exe ]]
+}
 
 if [[ $action == uninstall ]]; then
   if [[ -n $current ]] && is_ours_cmd "$current"; then

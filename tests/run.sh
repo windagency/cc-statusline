@@ -405,6 +405,20 @@ out=$(INST_MODE=direct inst "$c")
 [[ $out == *"Replacing statusLine command '/opt/other.sh'"* ]]
 verdict "install: warns when replacing another statusLine" "$(( $? == 0 ))" "$out"
 
+# The Go program, wherever it is, counts as this statusline: switching back
+# to the script doesn't warn, and uninstall removes either version.
+for prog in /opt/homebrew/bin/cc-statusline "'C:/Program Files/cc-statusline/cc-statusline.exe'"; do
+  c=$WORK/cfg-go; rm -rf "$c"; mkdir -p "$c"
+  jq -n --arg p "$prog" '{statusLine: {type: "command", command: $p}}' > "$c/settings.json"
+  out=$(INST_MODE=direct inst "$c")
+  [[ $out != *Replacing* && $(cmd_of "$c") == "bash '"* ]]
+  verdict "install: takes over from the Go program quietly ($prog)" "$(( $? == 0 ))" "$out"
+  jq -n --arg p "$prog" '{statusLine: {type: "command", command: $p}}' > "$c/settings.json"
+  out=$(inst "$c" --uninstall)
+  [[ -z $(cmd_of "$c") ]]
+  verdict "uninstall: removes the Go program's statusLine ($prog)" "$(( $? == 0 ))" "$out"
+done
+
 echo "── installer, direct mode (the Windows default)"
 win_script=$SCRIPT
 command -v cygpath >/dev/null && win_script=$(cygpath -m "$SCRIPT")
