@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # Tests for statusline.sh and install.sh. Usage: tests/run.sh
+# STATUSLINE_BIN=<path> tests/run.sh runs the rendering tests against the Go
+# program instead, skipping the bash-only ones (jq, the basic view, install.sh).
 # Bash 3.2 compatible, like the scripts under test. Touches nothing outside a
 # temporary directory: git cache and installer config are redirected there.
 # The tests read the status of [[ ]] conditions on purpose (verdict "$(( $? == 0 ))").
@@ -9,6 +11,8 @@ set -u
 cd "$(dirname "$0")/.." || exit 1
 ROOT=$PWD
 SCRIPT=$ROOT/statusline.sh
+BASH_VERSION_UNDER_TEST=1
+if [[ -n ${STATUSLINE_BIN:-} ]]; then SCRIPT=$STATUSLINE_BIN BASH_VERSION_UNDER_TEST=0; fi
 INSTALL=$ROOT/install.sh
 pass=0 fail=0
 
@@ -26,6 +30,12 @@ bad() {
 verdict() { if (( $2 )); then ok "$1"; else bad "$1" "${3:-}"; fi; }
 skipped=0
 skip() { skipped=$((skipped+1)); printf 'skip %s (%s)\n' "$1" "$2"; }
+# bash_only <section>: true when testing the script, else reports the skip.
+bash_only() {
+  (( BASH_VERSION_UNDER_TEST )) && return 0
+  skip "$1" "bash version only"; return 1
+}
+NOJQ='no-such-jq-command'
 
 # Platform quirks. Git Bash on Windows emulates POSIX permissions, and its
 # ln -s copies instead of linking unless Developer Mode is on.
@@ -209,10 +219,11 @@ check  "backslash subfolder"                  "$(ws 'C:\Users\me\proj\src\lib' '
 check  "trailing backslash"                   "$(ws 'C:\Users\me\proj\')" "x │ proj"
 refute "no backslashes in output"             "$(ws 'C:\Users\me\proj\src' 'C:\Users\me\proj')" '\'
 
+real_jq_cmd=$(command -v jq)
+if bash_only "CRLF output from jq"; then
 echo "── CRLF output from jq (as jq for Windows may print)"
 mkdir -p "$WORK/crlf-bin"
-real_jq=$(command -v jq)
-real_jq_cmd=$real_jq
+real_jq=$real_jq_cmd
 # A jq that ends every line with CRLF (printf, not sed: BSD sed has no \r).
 printf '#!/usr/bin/env bash\n"%s" "$@" | while IFS= read -r l; do printf "%%s\\r\\n" "$l"; done\n' \
   "$real_jq" > "$WORK/crlf-bin/jq"
@@ -220,17 +231,18 @@ chmod +x "$WORK/crlf-bin/jq"
 out=$(payload full | PATH="$WORK/crlf-bin:$PATH" NO_COLOR=1 STATUSLINE_GIT_TTL=0 "$SCRIPT" 2>&1)
 [[ $out != *$'\r'* && $out == *'$64.64'* && $out == *"Opus 5.5 · medium"* ]]
 verdict "CRLF from jq is ignored" "$(( $? == 0 ))" "$(printf '%s' "$out" | cat -v)"
+fi
 
 echo "── #13 colours"
 colours_reset "colour codes are reset on every line" "$(run_color full)"
 
-echo "── without jq (basic view)"
 case ${OSTYPE:-} in
   darwin*)            jq_hint='brew install jq' ;;
   msys*|cygwin*|win*) jq_hint='winget install jqlang.jq' ;;
   *)                  jq_hint='sudo apt install jq' ;;
 esac
-NOJQ='no-such-jq-command'
+if bash_only "without jq (basic view)"; then
+echo "── without jq (basic view)"
 nojq()   { payload "$1" | STATUSLINE_JQ=$NOJQ NO_COLOR=1 STATUSLINE_GIT_TTL=0 "$SCRIPT" 2>&1; }
 nocheck()  { expect nojq "$@"; }
 norefute() { reject nojq "$@"; }
@@ -288,11 +300,13 @@ j='{"model":{"id":"x"},"agent":{"name":"a\"}{","cwd":"/nested/wrong"},"list":[{"
 nocheck  "no jq: top-level cwd"            "$j" "x │ right"
 norefute "no jq: nested cwd is not used"   "$j" "wrong"
 norefute "no jq: only a nested cwd: no folder" '{"model":{"id":"x"},"agent":{"cwd":"/nested/wrong"}}' "wrong" "│"
+fi
 
 echo "── both views share the cost code"
 # A threshold must be a plain decimal in both views: 1e1 falls back to 50,
 # so $20 is yellow (over the default warn of 10), not red.
-for v in jq nojq; do
+views='jq nojq'; (( BASH_VERSION_UNDER_TEST )) || views=jq
+for v in $views; do
   if [[ $v == jq ]]; then j=$real_jq_cmd; else j=$NOJQ; fi
   out=$(payload '{"model":{"id":"x"},"cost":{"total_cost_usd":20}}' \
         | env -u NO_COLOR STATUSLINE_JQ=$j STATUSLINE_COST_CRIT=1e1 STATUSLINE_GIT_TTL=0 "$SCRIPT")
@@ -312,11 +326,13 @@ payload "$(ws "$repo")" | PATH="$WORK/date-bin:$PATH" NO_COLOR=1 STATUSLINE_GIT_
 
 # A jq that is installed but can't run the program (broken install, no regex
 # support, wrong STATUSLINE_JQ) also gets the basic view, not "unreadable input".
+if bash_only "broken jq: basic view with a hint"; then
 mkdir -p "$WORK/broken-bin"
 printf '#!/usr/bin/env bash\nexit 3\n' > "$WORK/broken-bin/jq"; chmod +x "$WORK/broken-bin/jq"
 out=$(payload full | STATUSLINE_JQ=$WORK/broken-bin/jq NO_COLOR=1 STATUSLINE_GIT_TTL=0 "$SCRIPT" 2>&1); rc=$?
 [[ $rc == 0 && $out == *"Opus 5.5 │ demo-project"* && $out == *'$64.64'* && $out == *"jq failed"*"$jq_hint"* ]]
 verdict "broken jq: basic view with a hint" "$(( $? == 0 ))" "$out"
+fi
 out=$(printf '{"model":' | NO_COLOR=1 "$SCRIPT" 2>&1)
 [[ $out == "statusline: unreadable input" ]]; verdict "working jq, truncated input: unreadable input" "$(( $? == 0 ))" "$out"
 
@@ -326,8 +342,10 @@ big=$(payload full | jq -c '.extra = [range(4000) | {a: "xxxxxxxxxxxx", b: .}] |
 TIMEFORMAT=%3R
 secs=$( { time (printf '%s' "$big" | STATUSLINE_JQ=$NOJQ NO_COLOR=1 STATUSLINE_GIT_TTL=0 "$SCRIPT" >/dev/null); } 2>&1 )
 ms=$(( 10#${secs//[.,]/} ))
-verdict "no jq: a ${#big}-byte payload renders in ${ms}ms (limit 2000ms)" "$(( ms < 2000 ))"
+label='no jq: '; (( BASH_VERSION_UNDER_TEST )) || label=''
+verdict "${label}a ${#big}-byte payload renders in ${ms}ms (limit 2000ms)" "$(( ms < 2000 ))"
 
+if bash_only "installer (install.sh)"; then
 echo "── #2-#4 installer"
 # INST_MODE picks the install mode (link or direct); empty means the platform default.
 inst() { CLAUDE_CONFIG_DIR=$1 CC_STATUSLINE_INSTALL_MODE=${INST_MODE-link} "$INSTALL" "${@:2}" 2>&1; }
@@ -449,6 +467,7 @@ else
   [[ -n $bak && $(cat "$bak") == mine && -L $c/statusline.sh ]]
   verdict "install: backs up a user's own script before linking" "$(( $? == 0 ))" "$out"
 fi
+fi
 
 echo "── #12 performance"
 # Time only statusline.sh: the payload is prepared once, outside the loop.
@@ -465,18 +484,20 @@ time_ms() {  # time_ms <command...>: average ms over 10 runs fed $body
 # `bash <path>` on Windows (direct mode).
 if (( WINDOWS )); then budget=250; else budget=100; fi
 floor=$(time_ms bash -c 'jq -r .model.id >/dev/null')
-if (( WINDOWS )); then
+if (( WINDOWS && BASH_VERSION_UNDER_TEST )); then
   avg=$(NO_COLOR=1 STATUSLINE_GIT_TTL=0 time_ms bash "$SCRIPT")
 else
   avg=$(NO_COLOR=1 STATUSLINE_GIT_TTL=0 time_ms "$SCRIPT")
 fi
 verdict "perf avg ${avg}ms (budget ${budget}ms; starting bash and jq alone: ${floor}ms)" "$(( avg < budget ))"
-if (( WINDOWS )); then
-  avg=$(NO_COLOR=1 STATUSLINE_GIT_TTL=0 STATUSLINE_JQ=no-such-jq-command time_ms bash "$SCRIPT")
-else
-  avg=$(NO_COLOR=1 STATUSLINE_GIT_TTL=0 STATUSLINE_JQ=no-such-jq-command time_ms "$SCRIPT")
+if bash_only "perf without jq"; then
+  if (( WINDOWS )); then
+    avg=$(NO_COLOR=1 STATUSLINE_GIT_TTL=0 STATUSLINE_JQ=no-such-jq-command time_ms bash "$SCRIPT")
+  else
+    avg=$(NO_COLOR=1 STATUSLINE_GIT_TTL=0 STATUSLINE_JQ=no-such-jq-command time_ms "$SCRIPT")
+  fi
+  verdict "perf without jq avg ${avg}ms (budget ${budget}ms)" "$(( avg < budget ))"
 fi
-verdict "perf without jq avg ${avg}ms (budget ${budget}ms)" "$(( avg < budget ))"
 
 echo "── $pass passed, $fail failed, $skipped skipped"
 (( fail == 0 ))
