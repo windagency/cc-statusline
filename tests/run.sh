@@ -370,6 +370,17 @@ verdict "install: unknown option exits 2" "$(( rc == 2 ))" "$out"
 out=$(inst "$c" --help); rc=$?
 [[ $rc == 0 && $out == *--uninstall* && -z $(cmd_of "$c") ]]; verdict "install: --help only prints usage" "$(( $? == 0 ))" "$out"
 out=$(inst "$c" --uninstall extra); verdict "install: extra argument exits 2" "$(( $? == 2 ))" "$out"
+
+# The bash version is deprecated: installing it says so and points to the
+# program; the statusline itself shows nothing.
+dep=$WORK/cfg-deprecated; mkdir -p "$dep"
+out=$(inst "$dep"); rc=$?
+[[ $rc == 0 && $out == *"install.sh is deprecated"*"cc-statusline install"* && $(cmd_of "$dep") == "$dep/statusline.sh" ]]
+verdict "install: says the bash version is deprecated" "$(( $? == 0 ))" "$out"
+out=$(inst "$dep" --help)
+[[ $out == *deprecated* ]]; verdict "install: --help says it is deprecated" "$(( $? == 0 ))" "$out"
+out=$(run full)
+[[ $out != *deprecated* ]]; verdict "the statusline itself shows no deprecation notice" "$(( $? == 0 ))" "$out"
 out=$(INST_MODE=copy inst "$c"); rc=$?
 [[ $rc == 2 && -z $(cmd_of "$c") ]]; verdict "install: invalid mode exits 2 and changes nothing" "$(( $? == 0 ))" "$out"
 

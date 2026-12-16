@@ -5,9 +5,13 @@
 #   ./install.sh --help        show this help
 # On Windows (Git Bash) there is no link: settings.json runs this repo's
 # script directly with `bash`. Force a mode with CC_STATUSLINE_INSTALL_MODE.
+# This script is deprecated: the cc-statusline program replaces it (see README).
 set -euo pipefail
 
-usage() { sed -n '2,7s/^# \{0,1\}//p' "$0"; }
+usage() { sed -n '2,8s/^# \{0,1\}//p' "$0"; }
+DEPRECATED="Note: install.sh is deprecated. The cc-statusline program replaces it:
+install the program, then run \`cc-statusline install\` (see the README).
+This script keeps working until it is retired."
 
 action=install
 case ${1:-} in
@@ -140,3 +144,5 @@ else
 fi
 update_settings --arg cmd "$COMMAND" '.statusLine = {type: "command", command: $cmd, padding: 0}'
 echo "Active in all sessions on their next render; no restart needed."
+echo
+echo "$DEPRECATED"

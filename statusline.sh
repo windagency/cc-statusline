@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # Claude Code statusline: model, context, cache, cost and plan limits at a glance.
+# Deprecated: the cc-statusline program (cmd/cc-statusline) replaces this
+# script, which keeps working, unchanged, until it is retired.
 # Reads the session JSON on stdin, prints up to 3 lines. Must stay fast (budget
 # 100ms, 250ms on Windows, enforced by tests/run.sh) and must never fail: any missing or malformed
 # field is simply omitted. Keep it bash 3.2 compatible (macOS /bin/bash) and
