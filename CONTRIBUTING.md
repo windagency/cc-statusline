@@ -53,7 +53,7 @@ dev/run.sh go build -o bin/cc-statusline ./cmd/cc-statusline
 dev/run.sh tests/run.sh                                       # the bash script
 dev/run.sh env STATUSLINE_BIN=bin/cc-statusline tests/run.sh  # the same tests on the program
 dev/run.sh tests/compare.sh bin/cc-statusline                 # both versions side by side
-shellcheck statusline.sh install.sh tests/run.sh tests/compare.sh dev/run.sh
+shellcheck statusline.sh install.sh tests/run.sh tests/compare.sh dev/run.sh dev/release.sh
 ```
 
 CI runs all of these on Ubuntu, macOS (with its bash 3.2) and Windows (Git Bash), plus `shellcheck` v0.11.0 on Linux. If you don't have `shellcheck`, CI will run it for you.
