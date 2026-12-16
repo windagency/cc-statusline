@@ -2,11 +2,15 @@
 
 [Back to README.md](README.md)
 
-Notable changes, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). No version has been released yet; once one is, versions will follow [Semantic Versioning](https://semver.org/).
+Notable changes, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow [Semantic Versioning](https://semver.org/).
 
 Add a line under **Unreleased** in the same pull request as any change users would notice.
 
 ## Unreleased
+
+## 0.1.0 (2026-12-16)
+
+First version of the program, for a small internal pilot. The builds are not code-signed, so macOS and Windows warn on first run.
 
 ### Added
 

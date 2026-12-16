@@ -140,6 +140,8 @@ dev/run.sh tests/compare.sh bin/cc-statusline                 # both versions si
 dev/run.sh go test ./internal/render -run '^$' -fuzz FuzzRender -fuzztime 60s
 ```
 
+To build a version for every platform, from a clean checkout of its tag: `dev/release.sh 0.1.0`. The programs and a `SHA256SUMS` file go into `bin/release/v0.1.0/`.
+
 | Path | Holds |
 |---|---|
 | `cmd/cc-statusline` | The command: rendering, `install`, `uninstall`, `version` |

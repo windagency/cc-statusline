@@ -85,7 +85,7 @@ jobs:
           tar -xJf "$archive" -C "$RUNNER_TEMP"
           sc="$RUNNER_TEMP/shellcheck-$SHELLCHECK_VERSION/shellcheck"
           "$sc" --version | head -2
-          "$sc" --severity=warning statusline.sh install.sh tests/run.sh tests/compare.sh dev/run.sh
+          "$sc" --severity=warning statusline.sh install.sh tests/run.sh tests/compare.sh dev/run.sh dev/release.sh
 
       - name: Test
         run: tests/run.sh
