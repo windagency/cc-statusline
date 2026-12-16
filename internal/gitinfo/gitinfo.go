@@ -116,8 +116,11 @@ func writeCache(file, content string) {
 }
 
 // status runs one git command: porcelain v2 status has branch, commit and
-// changes. "" when git fails or is missing.
+// changes. "" when git fails; the HEAD file when git is not installed.
 func status(dir string) string {
+	if _, err := exec.LookPath("git"); err != nil {
+		return headFromFiles(dir)
+	}
 	out, err := exec.Command("git", "-C", dir, "--no-optional-locks", "status", "--porcelain=v2", "--branch").Output()
 	if err != nil {
 		return ""
