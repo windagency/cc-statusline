@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -101,5 +103,86 @@ func TestUnknownCommand(t *testing.T) {
 	out, errOut, code := runFull(t, []string{"frobnicate"}, "", nil)
 	if code != 2 || out != "" || !strings.Contains(errOut, "usage") {
 		t.Errorf("exit %d, stdout %q, stderr %q", code, out, errOut)
+	}
+}
+
+func TestInstallAndUninstall(t *testing.T) {
+	cfg := filepath.Join(t.TempDir(), ".claude")
+	env := map[string]string{"CLAUDE_CONFIG_DIR": cfg}
+	out, errOut, code := runFull(t, []string{"install"}, "", env)
+	if code != 0 || !strings.Contains(out, "Installed") {
+		t.Fatalf("install: exit %d, stdout %q, stderr %q", code, out, errOut)
+	}
+	b, err := os.ReadFile(filepath.Join(cfg, "settings.json"))
+	if err != nil || !strings.Contains(string(b), `"statusLine"`) {
+		t.Fatalf("settings after install: %s, %v", b, err)
+	}
+	if _, _, code := runFull(t, []string{"uninstall"}, "", env); code != 0 {
+		t.Fatalf("uninstall: exit %d", code)
+	}
+	if b, _ := os.ReadFile(filepath.Join(cfg, "settings.json")); strings.Contains(string(b), "statusLine") {
+		t.Errorf("settings after uninstall: %s", b)
+	}
+}
+
+func TestInstallDefaultsToTheHomeFolder(t *testing.T) {
+	home := t.TempDir()
+	if _, _, code := runFull(t, []string{"install"}, "", map[string]string{"HOME": home, "USERPROFILE": home}); code != 0 {
+		t.Fatalf("exit %d", code)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".claude", "settings.json")); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestInstallRefusesBadSettings(t *testing.T) {
+	cfg := t.TempDir()
+	if err := os.WriteFile(filepath.Join(cfg, "settings.json"), []byte("[]"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, errOut, code := runFull(t, []string{"install"}, "", map[string]string{"CLAUDE_CONFIG_DIR": cfg})
+	if code != 1 || !strings.Contains(errOut, "must hold a single JSON object") {
+		t.Errorf("exit %d, stderr %q", code, errOut)
+	}
+}
+
+func TestHelp(t *testing.T) {
+	for _, arg := range []string{"help", "-h", "--help"} {
+		out, _, code := runFull(t, []string{arg}, "", nil)
+		if code != 0 || !strings.Contains(out, "install") {
+			t.Errorf("%s: exit %d, output %q", arg, code, out)
+		}
+	}
+}
+
+func TestStablePath(t *testing.T) {
+	dir := t.TempDir()
+	real := filepath.Join(dir, "Cellar", "1.0", "cc-statusline")
+	other := filepath.Join(dir, "other", "cc-statusline")
+	for _, p := range []string{real, other} {
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("x"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	onPath := filepath.Join(dir, "bin", "cc-statusline")
+	if err := os.MkdirAll(filepath.Dir(onPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(real, onPath); err != nil {
+		t.Skip("no symlinks:", err)
+	}
+	found := func(string) (string, error) { return onPath, nil }
+	if got := stablePath(real, found); got != onPath {
+		t.Errorf("same program on PATH: got %q, want %q", got, onPath)
+	}
+	if got := stablePath(other, found); got != other {
+		t.Errorf("a different program on PATH: got %q, want %q", got, other)
+	}
+	missing := func(string) (string, error) { return "", os.ErrNotExist }
+	if got := stablePath(real, missing); got != real {
+		t.Errorf("not on PATH: got %q", got)
 	}
 }

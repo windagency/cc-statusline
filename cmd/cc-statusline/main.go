@@ -9,12 +9,15 @@
 //	STATUSLINE_COST_CRIT   session cost turning red, USD    (default 50)
 //	STATUSLINE_GIT_TTL     seconds to cache git status      (default 5)
 //	NO_COLOR               disable ANSI colours when set
+//	CLAUDE_CONFIG_DIR      Claude Code's settings folder (default ~/.claude)
 package main
 
 import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"strconv"
@@ -23,13 +26,19 @@ import (
 	"github.com/windagency/cc-statusline/internal/gitinfo"
 	"github.com/windagency/cc-statusline/internal/payload"
 	"github.com/windagency/cc-statusline/internal/render"
+	"github.com/windagency/cc-statusline/internal/settings"
 )
 
 // version is set at build time with -ldflags "-X main.version=...".
 var version = "dev"
 
-const usage = "usage: cc-statusline [version]\n" +
-	"  with no command, reads Claude Code's session JSON on stdin and prints the statusline\n"
+const usage = `usage: cc-statusline [command]
+
+  (none)      read Claude Code's session JSON on stdin and print the statusline
+  install     set this program as the statusline for every Claude Code session
+  uninstall   remove it, leaving any other statusline alone
+  version     print the version
+`
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr, getenv, time.Now()))
@@ -49,8 +58,22 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 	case len(args) == 0:
 		fmt.Fprint(stdout, statusline(stdin, getenv, now))
 		return 0
-	case len(args) == 1 && args[0] == "version":
+	case len(args) > 1:
+		fmt.Fprint(stderr, usage)
+		return 2
+	}
+	switch args[0] {
+	case "version":
 		fmt.Fprintf(stdout, "cc-statusline %s\n", version)
+		return 0
+	case "help", "-h", "--help":
+		fmt.Fprint(stdout, usage)
+		return 0
+	case "install", "uninstall":
+		if err := setup(args[0], stdout, getenv); err != nil {
+			fmt.Fprintf(stderr, "cc-statusline: %v\n", err)
+			return 1
+		}
 		return 0
 	default:
 		fmt.Fprint(stderr, usage)
@@ -75,6 +98,54 @@ func statusline(stdin io.Reader, getenv func(string) string, now time.Time) stri
 		Now:       float64(now.UnixNano()) / 1e9,
 		Git:       git.Info,
 	})
+}
+
+// setup installs or uninstalls the statusline in Claude Code's settings.
+func setup(action string, stdout io.Writer, getenv func(string) string) error {
+	dir := getenv("CLAUDE_CONFIG_DIR")
+	if dir == "" {
+		home := getenv("HOME")
+		if home == "" {
+			home = getenv("USERPROFILE") // Windows
+		}
+		if home == "" {
+			return fmt.Errorf("no home folder: set CLAUDE_CONFIG_DIR")
+		}
+		dir = filepath.Join(home, ".claude")
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	in := settings.Installer{
+		ConfigDir: dir,
+		Command:   settings.CommandFor(stablePath(exe, exec.LookPath)),
+		Out:       stdout,
+		Now:       time.Now,
+	}
+	if action == "uninstall" {
+		return in.Uninstall()
+	}
+	return in.Install()
+}
+
+// stablePath is the program's path as found on PATH, when that is this
+// program: Homebrew's bin/cc-statusline rather than the versioned folder
+// it links to, so an upgrade doesn't break the setting.
+func stablePath(exe string, lookPath func(string) (string, error)) string {
+	found, err := lookPath("cc-statusline")
+	if err != nil {
+		return exe
+	}
+	a, errA := os.Stat(found)
+	b, errB := os.Stat(exe)
+	if errA != nil || errB != nil || !os.SameFile(a, b) {
+		return exe
+	}
+	if abs, err := filepath.Abs(found); err == nil {
+		return abs
+	}
+	return found
 }
 
 var digits = regexp.MustCompile(`^[0-9]+$`)
