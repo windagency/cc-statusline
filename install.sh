@@ -68,6 +68,14 @@ if [[ -s $SETTINGS ]] \
   exit 1
 fi
 
+# backup_name <path>: sets BACKUP to <path>.bak-<stamp>, or -2, -3... when
+# taken: two changes in the same second must not overwrite a backup.
+backup_name() {
+  local n=1
+  BACKUP=$1.bak-$STAMP
+  while [[ -e $BACKUP || -L $BACKUP ]]; do n=$((n + 1)); BACKUP=$1.bak-$STAMP-$n; done
+}
+
 tmp=$(mktemp)
 trap 'rm -f "$tmp"' EXIT
 
@@ -77,9 +85,10 @@ trap 'rm -f "$tmp"' EXIT
 update_settings() {
   "$JQ" "$@" "$SETTINGS" > "$tmp"
   cmp -s "$tmp" "$SETTINGS" && return 0
-  cp "$SETTINGS" "$SETTINGS.bak-$STAMP"
+  backup_name "$SETTINGS"
+  cp "$SETTINGS" "$BACKUP"
   cat "$tmp" > "$SETTINGS"
-  echo "Settings:  $SETTINGS (backup: $SETTINGS.bak-$STAMP)"
+  echo "Settings:  $SETTINGS (backup: $BACKUP)"
 }
 
 is_our_link() { [[ -L $TARGET && $(readlink "$TARGET") == "$SOURCE" ]]; }
@@ -117,8 +126,9 @@ fi
 if [[ $MODE == link ]]; then
   # Never overwrite a real script the user keeps at the target path.
   if [[ -e $TARGET && ! -L $TARGET ]]; then
-    mv "$TARGET" "$TARGET.bak-$STAMP"
-    echo "Moved your existing $TARGET to $TARGET.bak-$STAMP"
+    backup_name "$TARGET"
+    mv "$TARGET" "$BACKUP"
+    echo "Moved your existing $TARGET to $BACKUP"
   elif [[ -L $TARGET ]] && ! is_our_link; then
     echo "Replacing link $TARGET -> $(readlink "$TARGET")"
   fi

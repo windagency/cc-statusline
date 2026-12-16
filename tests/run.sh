@@ -405,6 +405,17 @@ out=$(INST_MODE=direct inst "$c")
 [[ $out == *"Replacing statusLine command '/opt/other.sh'"* ]]
 verdict "install: warns when replacing another statusLine" "$(( $? == 0 ))" "$out"
 
+# Backups are stamped to the second: a second change in the same second
+# must not overwrite the first backup (a frozen date makes it the same second).
+mkdir -p "$WORK/frozen-date"
+printf '#!/usr/bin/env bash\necho 20261216093000\n' > "$WORK/frozen-date/date"
+chmod +x "$WORK/frozen-date/date"
+c=$WORK/cfg-same-second; mkdir -p "$c"; echo '{"theme":"dark"}' > "$c/settings.json"
+PATH="$WORK/frozen-date:$PATH" inst "$c" >/dev/null
+out=$(PATH="$WORK/frozen-date:$PATH" inst "$c" --uninstall)
+[[ $(backups "$c") -eq 2 && $(cat "$c/settings.json.bak-20261216093000") == '{"theme":"dark"}' ]]
+verdict "install: backups in the same second don't overwrite each other" "$(( $? == 0 ))" "$out"
+
 # The Go program, wherever it is, counts as this statusline: switching back
 # to the script doesn't warn, and uninstall removes either version.
 for prog in /opt/homebrew/bin/cc-statusline "'C:/Program Files/cc-statusline/cc-statusline.exe'"; do
