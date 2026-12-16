@@ -3,6 +3,8 @@
 # payloads with statusline.sh and with the Go program, in colour, and fails
 # on any difference. Usage: tests/compare.sh <path to cc-statusline>
 # Needs jq. Countdowns sit mid-minute, so the two runs a moment apart agree.
+# Times are set relative to the start and moved on by the time elapsed before
+# each comparison, so they stay mid-minute however long the run takes.
 
 set -u
 cd "$(dirname "$0")/.." || exit 1
@@ -21,14 +23,18 @@ fi
 same=0 diff=0
 
 compare() {  # compare <name> <json>
-  local a b
-  a=$(printf '%s' "$2" | "$SCRIPT" 2>&1)
-  b=$(printf '%s' "$2" | "$BIN" 2>&1)
+  local js a b
+  js=$(printf '%s' "$2" | jq -c --argjson d "$(( $(date +%s) - now ))" '
+    walk(if type == "object" then with_entries(
+      if (.key == "expires_at" or .key == "resets_at") and (.value | type) == "number"
+      then .value += $d else . end) else . end)')
+  a=$(printf '%s' "$js" | "$SCRIPT" 2>&1)
+  b=$(printf '%s' "$js" | "$BIN" 2>&1)
   if [[ $a == "$b" ]]; then
     same=$((same+1))
   else
     diff=$((diff+1))
-    printf 'DIFF %s\n%s\n--- bash\n%s\n--- go\n%s\n\n' "$1" "$2" "$(printf '%s' "$a" | cat -v)" "$(printf '%s' "$b" | cat -v)"
+    printf 'DIFF %s\n%s\n--- bash\n%s\n--- go\n%s\n\n' "$1" "$js" "$(printf '%s' "$a" | cat -v)" "$(printf '%s' "$b" | cat -v)"
   fi
 }
 
