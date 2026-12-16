@@ -40,6 +40,10 @@ NOJQ='no-such-jq-command'
 # Platform quirks. Git Bash on Windows emulates POSIX permissions, and its
 # ln -s copies instead of linking unless Developer Mode is on.
 case ${OSTYPE:-} in msys*|cygwin*|win*) WINDOWS=1 ;; *) WINDOWS=0 ;; esac
+# Intel Macs, such as CI's macos-26-intel runner, run everything 3-5x slower
+# than Apple Silicon, so the speed checks give them more room.
+INTEL_MAC=0
+[[ $(uname -s) == Darwin && $(uname -m) == x86_64 ]] && INTEL_MAC=1
 touch "$WORK/.link-target"
 if ln -s "$WORK/.link-target" "$WORK/.link-probe" 2>/dev/null && [[ -L $WORK/.link-probe ]]; then
   SYMLINKS=1; else SYMLINKS=0; fi
@@ -348,13 +352,15 @@ out=$(printf '{"model":' | NO_COLOR=1 "$SCRIPT" 2>&1)
 [[ $out == "statusline: unreadable input" ]]; verdict "working jq, truncated input: unreadable input" "$(( $? == 0 ))" "$out"
 
 # Finding the object used to strip the prefix with ${text#*"$m"}, which is
-# quadratic: ~8s for a 128 KB payload. It must stay roughly linear.
+# quadratic: ~8s for a 128 KB payload on Apple Silicon, ~35s on an Intel Mac.
+# It must stay roughly linear: ~1s, or ~5s on an Intel Mac.
 big=$(payload full | jq -c '.extra = [range(4000) | {a: "xxxxxxxxxxxx", b: .}] | .model as $m | del(.model) | .model = $m')
 TIMEFORMAT=%3R
 secs=$( { time (printf '%s' "$big" | STATUSLINE_JQ=$NOJQ NO_COLOR=1 STATUSLINE_GIT_TTL=0 "$SCRIPT" >/dev/null); } 2>&1 )
 ms=$(( 10#${secs//[.,]/} ))
+if (( INTEL_MAC )); then limit=10000; else limit=2000; fi
 label='no jq: '; (( BASH_VERSION_UNDER_TEST )) || label=''
-verdict "${label}a ${#big}-byte payload renders in ${ms}ms (limit 2000ms)" "$(( ms < 2000 ))"
+verdict "${label}a ${#big}-byte payload renders in ${ms}ms (limit ${limit}ms)" "$(( ms < limit ))"
 
 if bash_only "installer (install.sh)"; then
 echo "── #2-#4 installer"
@@ -526,11 +532,12 @@ time_ms() {  # time_ms <command...>: average ms over 10 runs fed $body
   secs=$( { time (for _ in 1 2 3 4 5 6 7 8 9 10; do "$@" <<<"$body" >/dev/null; done) ; } 2>&1 )
   echo $(( 10#${secs//[.,]/} / 10 ))
 }
-# Starting bash and jq alone costs ~100ms on Windows, so it gets a larger
-# budget; the floor is printed so a regression in the script itself shows.
+# Starting bash and jq alone costs ~100ms on Windows, and Intel Macs run 3-5x
+# slower, so both get a larger budget; the floor is printed so a regression
+# in the script itself shows.
 # Run the script as Claude Code does: via its path (link mode), or with
 # `bash <path>` on Windows (direct mode).
-if (( WINDOWS )); then budget=250; else budget=100; fi
+if (( WINDOWS || INTEL_MAC )); then budget=250; else budget=100; fi
 floor=$(time_ms bash -c 'jq -r .model.id >/dev/null')
 if (( WINDOWS && BASH_VERSION_UNDER_TEST )); then
   avg=$(NO_COLOR=1 STATUSLINE_GIT_TTL=0 time_ms bash "$SCRIPT")
