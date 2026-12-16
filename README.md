@@ -167,6 +167,10 @@ Until the script is retired, a change to what the statusline shows goes into bot
 
 **Known limitation:** Claude Code only re-renders the statusline on session events such as messages, tool calls and mode changes. While you're idle, the countdowns (`cache … left`, `↻`) stay frozen until the next event.
 
+## Contributing
+
+Contributions are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md). The project follows a [code of conduct](CODE_OF_CONDUCT.md), and [SECURITY.md](SECURITY.md) explains how to report a vulnerability privately. [GOVERNANCE.md](GOVERNANCE.md) and [MAINTAINERS.md](MAINTAINERS.md) cover who decides what. Notable changes are listed in [CHANGELOG.md](CHANGELOG.md).
+
 ## Licence
 
 [MIT](LICENSE)
