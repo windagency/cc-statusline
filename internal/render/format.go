@@ -13,9 +13,14 @@ import (
 // Human formats a token count: 999, 12k, 1.9M. Empty when not a number.
 func Human(v any) string {
 	n, ok := payload.Num(v)
-	switch {
-	case !ok:
+	if !ok {
 		return ""
+	}
+	return humanCount(n)
+}
+
+func humanCount(n float64) string {
+	switch {
 	case n >= 999500:
 		// Tenths of a million, floored, and never below 1M.
 		return payload.FormatNumber(math.Max(math.Floor(n/100000), 10)/10) + "M"
