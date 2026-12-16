@@ -13,6 +13,11 @@ trap 'rm -rf "$WORK"' EXIT
 export XDG_RUNTIME_DIR=$WORK STATUSLINE_GIT_TTL=0
 unset NO_COLOR
 now=$(date +%s)
+repo=$PWD
+# A native Windows program reads C:/... paths, as Claude Code sends there.
+if command -v cygpath >/dev/null; then
+  repo=$(cygpath -m "$PWD") XDG_RUNTIME_DIR=$(cygpath -m "$WORK")
+fi
 same=0 diff=0
 
 compare() {  # compare <name> <json>
@@ -38,7 +43,7 @@ done
 # the lists' different lengths mix the combinations.
 while IFS= read -r js; do
   compare generated "$js"
-done < <(jq -nc --argjson now "$now" --arg repo "$PWD" '
+done < <(jq -nc --argjson now "$now" --arg repo "$repo" '
   def pick($i; $xs): $xs[$i % ($xs | length)];
   range(300) as $i | {
     model: pick($i; [{display_name: "Opus 5.5"}, {id: "claude-x"}, {}, {display_name: "a\u001b[31mb"}]),

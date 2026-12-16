@@ -44,6 +44,17 @@ touch "$WORK/.link-target"
 if ln -s "$WORK/.link-target" "$WORK/.link-probe" 2>/dev/null && [[ -L $WORK/.link-probe ]]; then
   SYMLINKS=1; else SYMLINKS=0; fi
 
+# native <path>: the path as a native Windows program reads it (C:/...),
+# when testing the Go program on Windows; unchanged otherwise.
+native() {
+  if (( WINDOWS && ! BASH_VERSION_UNDER_TEST )) && [[ $1 == /* ]] && command -v cygpath >/dev/null; then
+    cygpath -m "$1"
+  else
+    printf '%s' "$1"
+  fi
+}
+XDG_RUNTIME_DIR=$(native "$XDG_RUNTIME_DIR")
+
 # payload <fixture name | inline JSON>. Fixture epochs are re-anchored to "now"
 # so countdown assertions stay stable over time.
 payload() {
@@ -160,7 +171,7 @@ mkdir -p "$repo/sub" "$WORK/plain"
 git -C "$repo" init -q -b main
 git -C "$repo" -c user.name=test -c user.email=test@example.invalid -c commit.gpgsign=false \
   commit -q --allow-empty -m init
-ws() { jq -nc --arg c "$1" --arg p "${2:-$1}" '{model:{display_name:"x"},workspace:{current_dir:$c,project_dir:$p}}'; }
+ws() { jq -nc --arg c "$(native "$1")" --arg p "$(native "${2:-$1}")" '{model:{display_name:"x"},workspace:{current_dir:$c,project_dir:$p}}'; }
 
 check  "git: clean branch"        "$(ws "$repo")" "repo on main"
 refute "git: clean has no star"   "$(ws "$repo")" "main*"
