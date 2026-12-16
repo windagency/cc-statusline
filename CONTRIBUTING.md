@@ -68,8 +68,6 @@ Older commits use a plain summary without a type. Leave them as they are.
 
 Say what changed and why, how you tested it, and link the issue if there is one. A maintainer reviews it (see [MAINTAINERS.md](MAINTAINERS.md)). It's merged once CI passes and the review is done.
 
-GitHub's hosted macOS runners often fail to start a job, so for now a macOS failure doesn't fail CI. Reviewers check the macOS job's own result before merging.
-
 ## Reporting a bug
 
 Please include:
