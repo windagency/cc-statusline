@@ -374,8 +374,8 @@ out=$(inst "$c" --uninstall extra); verdict "install: extra argument exits 2" "$
 # The bash version is deprecated: installing it says so and points to the
 # program; the statusline itself shows nothing.
 dep=$WORK/cfg-deprecated; mkdir -p "$dep"
-out=$(inst "$dep"); rc=$?
-[[ $rc == 0 && $out == *"install.sh is deprecated"*"cc-statusline install"* && $(cmd_of "$dep") == "$dep/statusline.sh" ]]
+out=$(INST_MODE=direct inst "$dep"); rc=$?
+[[ $rc == 0 && $out == *"install.sh is deprecated"*"cc-statusline install"* && $(cmd_of "$dep") == "bash '"* ]]
 verdict "install: says the bash version is deprecated" "$(( $? == 0 ))" "$out"
 out=$(inst "$dep" --help)
 [[ $out == *deprecated* ]]; verdict "install: --help says it is deprecated" "$(( $? == 0 ))" "$out"
@@ -418,12 +418,13 @@ verdict "install: warns when replacing another statusLine" "$(( $? == 0 ))" "$ou
 
 # Backups are stamped to the second: a second change in the same second
 # must not overwrite the first backup (a frozen date makes it the same second).
+# Direct mode: it needs no symlinks, so it runs on Windows too.
 mkdir -p "$WORK/frozen-date"
 printf '#!/usr/bin/env bash\necho 20261216093000\n' > "$WORK/frozen-date/date"
 chmod +x "$WORK/frozen-date/date"
 c=$WORK/cfg-same-second; mkdir -p "$c"; echo '{"theme":"dark"}' > "$c/settings.json"
-PATH="$WORK/frozen-date:$PATH" inst "$c" >/dev/null
-out=$(PATH="$WORK/frozen-date:$PATH" inst "$c" --uninstall)
+PATH="$WORK/frozen-date:$PATH" INST_MODE=direct inst "$c" >/dev/null
+out=$(PATH="$WORK/frozen-date:$PATH" INST_MODE=direct inst "$c" --uninstall)
 [[ $(backups "$c") -eq 2 && $(cat "$c/settings.json.bak-20261216093000") == '{"theme":"dark"}' ]]
 verdict "install: backups in the same second don't overwrite each other" "$(( $? == 0 ))" "$out"
 
