@@ -139,7 +139,7 @@ The repo's `.gitattributes` keeps the scripts' line endings as LF even with `cor
 | `+284 -0` | `cost.total_lines_*` | Lines changed this session |
 | `$0.81` | `cost.total_cost_usd` | API-equivalent cost. On a subscription it's an estimate, not a bill |
 | `month $142.30` | `cost.total_cost_usd`, `session_id` | This calendar month's cost (UTC) across every session on this machine, at API list prices on every plan. Close to the bill on API billing; mostly notional on Pro, Max and Team seats. See [Monthly spend](#monthly-spend) |
-| `extra ≈$4.20` | `cost.total_cost_usd`, `rate_limits` | The part of that spent while a 5h or 7d limit was at 100%. On a Team or Enterprise seat, that's when usage credits are spent. Shown once there is some, and never without `rate_limits` in the payload |
+| `extra ≈$4.20` | `cost.total_cost_usd`, `rate_limits` | The part of that spent while a 5h or 7d limit was at 100%. On a Team or Enterprise seat, that's when usage credits are spent. Shown once there is some, and never without `rate_limits` in the payload. With `STATUSLINE_EXTRA_LIMIT`, always shown against your limit: `extra ▰▱▱▱▱ ≈$4.20/$50` |
 | `⏱ 16m (api 2m)` | `cost.total_*duration_ms` | Wall-clock time compared with time spent waiting on the model |
 | `5h ▱ 6% ↻4h35m` / `7d ▰▰ 35% ↻3d19h` | `rate_limits` | Plan usage and time until reset. Hidden for API-key users |
 
@@ -154,6 +154,7 @@ Set these environment variables in your shell profile:
 | `STATUSLINE_COST_WARN` | `10` | Session cost (USD) at which the cost turns yellow |
 | `STATUSLINE_COST_CRIT` | `50` | Session cost (USD) at which the cost turns red |
 | `STATUSLINE_GIT_TTL` | `5` | How many seconds git status stays cached |
+| `STATUSLINE_EXTRA_LIMIT` | unset | Your spend limit for usage credits (USD), such as `50`. The extra is then shown against it, with a bar coloured like the plan limits. See [Monthly spend](#monthly-spend) |
 | `NO_COLOR` | unset | Turns off ANSI colours |
 | `CLAUDE_CONFIG_DIR` | `~/.claude` | Where the installers find `settings.json`, and where the month's spend is kept |
 | `STATUSLINE_JQ` | `jq` | Bash script only: the jq command to use, for example a full path to `jq.exe` that isn't on `PATH`. Used by `install.sh` too |
@@ -179,6 +180,8 @@ The numbers are rough:
 - The extra is a guess. Any rise in a session's cost seen while a plan limit shows 100% counts as extra, even if the limit was reached partway through that turn. Usage credits may not be charged at exactly those prices.
 - The extra needs `rate_limits` in the payload. Claude Code's statusline docs say it appears only for Pro, Max and Ultra subscribers, or behind a gateway that sets a spend limit, but a Team seat on Claude Code 2.1.351 does send `five_hour` and `seven_day` (checked in December 2026). We haven't checked Enterprise. Where the payload has no `rate_limits`, as with API billing, `extra` never shows. We also haven't yet seen a payload taken while usage credits were being spent, so it's unconfirmed that `used_percentage` reaches 100 then.
 - Months are UTC calendar months, which may not match your billing cycle. A session that runs into a new month counts only what it spends after the month starts.
+
+If your organisation sets you a spend limit for usage credits, put it in `STATUSLINE_EXTRA_LIMIT`, in dollars, for example `export STATUSLINE_EXTRA_LIMIT=50` in your shell profile. The statusline can't read the limit itself: it's only available from claude.ai, and the statusline makes no network calls. The extra then always shows, as `extra ▰▰▱▱▱ ≈$21.40/$50`, green under 50%, yellow from 50% and red from 80%. It's the same estimate, so check `/usage` as you near the limit. Your organisation's limit may also reset on a different day from the ledger's UTC month. Only a plain decimal from one cent up counts; anything else, such as `1e2` or `50,5`, is treated as no limit.
 
 The basic view without jq doesn't show them. To start again, delete the month's folder.
 
