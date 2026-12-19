@@ -226,6 +226,42 @@ out=$(payload "{$M,\"session_id\":\"s1\",\"cost\":{\"total_cost_usd\":1}}" \
       | env -u CLAUDE_CONFIG_DIR HOME="$WORK/home" NO_COLOR=1 STATUSLINE_GIT_TTL=0 "$SCRIPT" 2>&1)
 [[ $out == *'month $1.00'* && -f $WORK/home/.claude/cc-statusline/spend/$month/s1 ]]
 verdict "spend: defaults to ~/.claude" "$(( $? == 0 ))" "$out"
+
+# limit <value> <config dir> <json> [colour]: renders with STATUSLINE_EXTRA_LIMIT set.
+limit() {
+  if [[ ${4:-} == colour ]]; then
+    payload "$3" | env -u NO_COLOR STATUSLINE_EXTRA_LIMIT="$1" CLAUDE_CONFIG_DIR="$(native "$2")" STATUSLINE_GIT_TTL=0 "$SCRIPT" 2>&1
+  else
+    payload "$3" | STATUSLINE_EXTRA_LIMIT="$1" CLAUDE_CONFIG_DIR="$(native "$2")" NO_COLOR=1 STATUSLINE_GIT_TTL=0 "$SCRIPT" 2>&1
+  fi
+}
+used="\"rate_limits\":{\"five_hour\":{\"used_percentage\":100}}"
+out=$(limit 50 "$WORK/limit-a" "{$M,\"session_id\":\"s1\",\"cost\":{\"total_cost_usd\":1}}")
+[[ $out == *'$1.00 · month $1.00 · extra ▱▱▱▱▱ ≈$0.00/$50' ]]
+verdict "limit: the extra always shows against it" "$(( $? == 0 ))" "$out"
+out=$(limit 50 "$WORK/limit-a" "{$M,\"session_id\":\"s1\",\"cost\":{\"total_cost_usd\":22.4},$used}")
+[[ $out == *'month $22.40 · extra ▰▰▱▱▱ ≈$21.40/$50 │ 5h'* ]]
+verdict "limit: bar and amount" "$(( $? == 0 ))" "$out"
+out=$(limit 12.5 "$WORK/limit-a" "{$M,\"session_id\":\"s1\",\"cost\":{\"total_cost_usd\":22.4}}")
+[[ $out == *'extra ▰▰▰▰▰ ≈$21.40/$12.50'* ]]
+verdict "limit: cents shown, bar full past the limit" "$(( $? == 0 ))" "$out"
+out=$(limit 50 "$WORK/limit-a" "{$M,\"session_id\":\"s1\",\"cost\":{\"total_cost_usd\":22.4}}" colour)
+[[ $out == *$' \e[2m·\e[0m extra \e[32m▰▰▱▱▱ ≈$21.40/$50\e[0m'* ]]
+verdict "limit: green under half" "$(( $? == 0 ))" "$(printf '%s' "$out" | cat -v)"
+out=$(limit 40 "$WORK/limit-a" "{$M,\"session_id\":\"s1\",\"cost\":{\"total_cost_usd\":22.4}}" colour)
+[[ $out == *$'extra \e[33m▰▰▰▱▱ ≈$21.40/$40\e[0m'* ]]
+verdict "limit: yellow from half" "$(( $? == 0 ))" "$(printf '%s' "$out" | cat -v)"
+out=$(limit 25 "$WORK/limit-a" "{$M,\"session_id\":\"s1\",\"cost\":{\"total_cost_usd\":22.4}}" colour)
+[[ $out == *$'extra \e[31m▰▰▰▰▱ ≈$21.40/$25\e[0m'* ]]
+verdict "limit: red from 80%" "$(( $? == 0 ))" "$(printf '%s' "$out" | cat -v)"
+for bad in '' 0 0.004 -5 1e2 5,0 bogus 10000000000000 '1[$(touch pwned4)]'; do
+  out=$(limit "$bad" "$WORK/limit-b" "{$M,\"session_id\":\"s1\",\"cost\":{\"total_cost_usd\":1}}")
+  [[ $out == *'$1.00 · month $1.00' && ! -e $WORK/pwned4 && ! -e pwned4 ]]
+  verdict "limit: '$bad' is no limit" "$(( $? == 0 ))" "$out"
+done
+out=$(limit 9999999999999 "$WORK/limit-b" "{$M,\"session_id\":\"s1\",\"cost\":{\"total_cost_usd\":1}}")
+[[ $out == *'extra ▱▱▱▱▱ ≈$0.00/$9999999999999' ]]
+verdict "limit: the largest limit" "$(( $? == 0 ))" "$out"
 out=$(payload "{$M,\"session_id\":\"s1\",\"cost\":{\"total_cost_usd\":1e20}}" | NO_COLOR=1 "$SCRIPT" 2>&1)
 [[ $out != *month* && $out != *'$'* ]]; verdict "spend: huge cost is dropped" "$(( $? == 0 ))" "$out"
 

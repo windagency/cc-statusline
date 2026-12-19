@@ -8,6 +8,10 @@ Add a line under **Unreleased** in the same pull request as any change users wou
 
 ## Unreleased
 
+### Added
+
+- `STATUSLINE_EXTRA_LIMIT`: your spend limit for usage credits, in dollars. With it set, the extra always shows against it, as `extra ▰▰▱▱▱ ≈$21.40/$50`, coloured like the plan limits. The statusline can't read the limit from claude.ai, so you set it yourself.
+
 ## 0.2.0 (2026-12-19)
 
 Second pilot version. The builds are still not code-signed.

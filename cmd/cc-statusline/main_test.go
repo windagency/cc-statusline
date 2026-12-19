@@ -219,3 +219,25 @@ func TestNoMonthlySpendWithoutAFolder(t *testing.T) {
 		t.Errorf("output %q", out)
 	}
 }
+
+func TestExtraLimit(t *testing.T) {
+	js := `{"session_id":"s1","cost":{"total_cost_usd":1}}`
+	for limit, want := range map[string]string{
+		"50":             " · extra ▱▱▱▱▱ ≈$0.00/$50\n",
+		"12.5":           " · extra ▱▱▱▱▱ ≈$0.00/$12.50\n",
+		"":               " · month $1.00\n",
+		"0":              " · month $1.00\n",
+		"0.004":          " · month $1.00\n",
+		"-5":             " · month $1.00\n",
+		"1e2":            " · month $1.00\n",
+		"5,0":            " · month $1.00\n",
+		"bogus":          " · month $1.00\n",
+		"9999999999999":  " · extra ▱▱▱▱▱ ≈$0.00/$9999999999999\n",
+		"10000000000000": " · month $1.00\n",
+	} {
+		env := map[string]string{"NO_COLOR": "1", "CLAUDE_CONFIG_DIR": t.TempDir(), "STATUSLINE_EXTRA_LIMIT": limit}
+		if out, _ := runWith(t, nil, js, env); !strings.HasSuffix(out, want) {
+			t.Errorf("limit %q: output %q, want it to end with %q", limit, out, want)
+		}
+	}
+}

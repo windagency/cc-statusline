@@ -49,8 +49,13 @@ done
 
 # Each payload takes the i-th value of every list, modulo its length, so
 # the lists' different lengths mix the combinations.
+# STATUSLINE_EXTRA_LIMIT varies too, odd values included.
+limits=('' 50 12.5 0.3 0 bogus 1e2 00000000000050 9999999999999 9999999999999.999 10000000000000)
+i=0
 while IFS= read -r js; do
+  STATUSLINE_EXTRA_LIMIT=${limits[i % ${#limits[@]}]}; export STATUSLINE_EXTRA_LIMIT
   compare generated "$js"
+  i=$(( i + 1 ))
 done < <(jq -nc --argjson now "$now" --arg repo "$repo" '
   def pick($i; $xs): $xs[$i % ($xs | length)];
   range(300) as $i | {

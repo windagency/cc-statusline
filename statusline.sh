@@ -14,6 +14,7 @@
 #   STATUSLINE_COST_WARN   session cost turning yellow, USD (default 10)
 #   STATUSLINE_COST_CRIT   session cost turning red, USD    (default 50)
 #   STATUSLINE_GIT_TTL     seconds to cache git status      (default 5)
+#   STATUSLINE_EXTRA_LIMIT your spend limit for usage credits, USD (unset)
 #   NO_COLOR               disable ANSI colours when set
 #   STATUSLINE_JQ          jq command to use                (default jq)
 #   CLAUDE_CONFIG_DIR      where the month's spend is kept  (default ~/.claude)
@@ -112,7 +113,9 @@ money() {
 }
 
 # spend_seg <cents> <exhausted 0|1>: records the session's cost in the
-# ledger and sets SPEND to " · month $142.30 · extra ≈$4.20", or to nothing
+# ledger and sets SPEND to " · month $142.30 · extra ≈$4.20" (with
+# STATUSLINE_EXTRA_LIMIT, always "extra ▰▱▱▱▱ ≈$4.20/$50", coloured like the
+# plan limits), or to nothing
 # without a session id, a month or a usable folder. Each session has its own
 # file, <month>/<session>, holding "<spent this month>\t<cost last seen>\t
 # <extra>" in whole cents; only the session writes it. The rise in cost since
@@ -122,7 +125,7 @@ money() {
 LEDGER_RE=$'^([0-9]{1,15})\t([0-9]{1,15})\t([0-9]{1,15})$'
 MAX_CENTS=999999999999999
 spend_seg() {
-  local cents=$1 exhausted=$2 base dir f line tm=0 tx=0 own=0 om=0 ol=0 ox=0 delta nm nx
+  local cents=$1 exhausted=$2 limit=0 pct base dir f line tm=0 tx=0 own=0 om=0 ol=0 ox=0 delta nm nx
   SPEND=''
   [[ -n $session_file && -n $month && -n $prev_month ]] || return 0
   if [[ -n ${CLAUDE_CONFIG_DIR:-} ]]; then base=$CLAUDE_CONFIG_DIR
@@ -167,7 +170,22 @@ spend_seg() {
   tm=$(( tm + nm )); (( tm > MAX_CENTS )) && tm=$MAX_CENTS
   tx=$(( tx + nx )); (( tx > MAX_CENTS )) && tx=$MAX_CENTS
   money "$tm"; SPEND=" ${D}·${R} ${D}month${R} ${MONEY}"
-  if (( tx > 0 )); then money "$tx"; SPEND+=" ${D}·${R} ${YEL}extra ≈${MONEY}${R}"; fi
+  # The limit: a plain decimal, at most 13 digits before the point once
+  # leading zeros go, so the cents never overflow; above the cap is none.
+  if [[ ${STATUSLINE_EXTRA_LIMIT:-} =~ ^0*[0-9]{1,13}([.][0-9]+)?$ ]]; then
+    to_cents "$STATUSLINE_EXTRA_LIMIT"; limit=$CENTS
+    (( limit > MAX_CENTS )) && limit=0
+  fi
+  money "$tx"
+  if (( limit > 0 )); then
+    pct=$(( tx * 100 / limit )); (( pct > 1000 )) && pct=1000
+    level "$pct"; bar "$pct" 5
+    SPEND+=" ${D}·${R} extra ${LEVEL}${BAR} ≈${MONEY}/"
+    if (( limit % 100 == 0 )); then SPEND+="\$$(( limit / 100 ))${R}"
+    else money "$limit"; SPEND+="${MONEY}${R}"; fi
+  elif (( tx > 0 )); then
+    SPEND+=" ${D}·${R} ${YEL}extra ≈${MONEY}${R}"
+  fi
   return 0
 }
 
