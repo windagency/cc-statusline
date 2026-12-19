@@ -8,6 +8,10 @@ Add a line under **Unreleased** in the same pull request as any change users wou
 
 ## Unreleased
 
+### Changed
+
+- `cc-statusline help` lists `help` itself, along with `-h` and `--help`.
+
 ## 0.3.0 (2026-12-19)
 
 Third pilot version. The builds are still not code-signed.

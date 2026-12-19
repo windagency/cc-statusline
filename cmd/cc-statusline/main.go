@@ -43,6 +43,7 @@ const usage = `usage: cc-statusline [command]
   install     set this program as the statusline for every Claude Code session
   uninstall   remove it, leaving any other statusline alone
   version     print the version
+  help        print this list (also -h, --help)
 `
 
 func main() {
