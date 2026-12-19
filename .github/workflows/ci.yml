@@ -87,6 +87,12 @@ jobs:
           "$sc" --version | head -2
           "$sc" --severity=warning statusline.sh install.sh tests/run.sh tests/compare.sh dev/run.sh dev/release.sh
 
+      # dev/rebuild_ledger.py runs on a maintainer's machine, with the
+      # system Python 3 and its standard library only.
+      - name: Ledger rebuild tests
+        if: runner.os == 'Linux'
+        run: python3 -m unittest discover -s dev -p '*_test.py'
+
       - name: Test
         run: tests/run.sh
 

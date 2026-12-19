@@ -53,6 +53,7 @@ dev/run.sh go build -o bin/cc-statusline ./cmd/cc-statusline
 dev/run.sh tests/run.sh                                       # the bash script
 dev/run.sh env STATUSLINE_BIN=bin/cc-statusline tests/run.sh  # the same tests on the program
 dev/run.sh tests/compare.sh bin/cc-statusline                 # both versions side by side
+dev/run.sh python3 -m unittest discover -s dev -p '*_test.py' # the ledger rebuild script
 shellcheck statusline.sh install.sh tests/run.sh tests/compare.sh dev/run.sh dev/release.sh
 ```
 

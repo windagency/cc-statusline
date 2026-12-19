@@ -17,3 +17,4 @@ Thumbs.db
 
 # Local builds
 /bin/
+__pycache__/
