@@ -8,6 +8,10 @@ Add a line under **Unreleased** in the same pull request as any change users wou
 
 ## Unreleased
 
+## 0.2.0 (2026-12-19)
+
+Second pilot version. The builds are still not code-signed.
+
 ### Added
 
 - The month's cost across every session on this machine, `month $142.30`, after the session cost, and `extra ≈$4.20` for the part spent while a 5h or 7d limit was used up: an estimate of usage credits on a Team or Enterprise seat. Both versions keep a small ledger in `~/.claude/cc-statusline/spend`. `month` is an API list-price estimate on every plan: close to the bill on API billing, mostly notional on Pro, Max and Team seats, where use within the limits is covered by the seat. `/usage` and the organisation's spend report give the real figures. `extra` needs `rate_limits` in the payload, which a Team seat sends; without it, `extra` never shows.
