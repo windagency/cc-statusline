@@ -12,7 +12,7 @@ Bug fixes, small features and documentation go through a normal pull request, as
 
 Open an issue and agree the direction before writing code when a change would:
 
-- make a network call, or read anything beyond the session payload and the git status
+- make a network call, or read or write anything beyond the session payload, the git status, its cache and the spend ledger
 - add a dependency to the Go program, or a tool the bash script needs
 - change how `settings.json` is written, backed up or restored
 - change the commands, their output or an environment variable people rely on

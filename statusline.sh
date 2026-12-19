@@ -114,7 +114,7 @@ money() {
 
 # spend_seg <cents> <exhausted 0|1>: records the session's cost in the
 # ledger and sets SPEND to " · month $142.30 · extra ≈$4.20" (with
-# STATUSLINE_EXTRA_LIMIT, always "extra ▰▱▱▱▱ ≈$4.20/$50", coloured like the
+# STATUSLINE_EXTRA_LIMIT, always "extra ▰▰▱▱▱ ≈$21.40/$50", coloured like the
 # plan limits), or to nothing
 # without a session id, a month or a usable folder. Each session has its own
 # file, <month>/<session>, holding "<spent this month>\t<cost last seen>\t
