@@ -155,6 +155,15 @@ func TestHelp(t *testing.T) {
 	}
 }
 
+func TestUsageListsEveryCommand(t *testing.T) {
+	out, _, _ := runFull(t, []string{"help"}, "", nil)
+	for _, cmd := range []string{"install", "uninstall", "version", "help"} {
+		if !strings.Contains(out, "\n  "+cmd+" ") {
+			t.Errorf("usage does not list %q:\n%s", cmd, out)
+		}
+	}
+}
+
 func TestStablePath(t *testing.T) {
 	dir := t.TempDir()
 	real := filepath.Join(dir, "Cellar", "1.0", "cc-statusline")
