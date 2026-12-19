@@ -111,6 +111,36 @@ func TestRenderContextDetails(t *testing.T) {
 	}
 }
 
+// Since Claude Code 2.1.336, used_percentage is measured against the
+// auto-compact window, so it can differ from the share of the full window.
+func TestRenderContextCompactAndWindow(t *testing.T) {
+	for _, c := range []struct{ name, cw, want string }{
+		{"they differ", `{"used_percentage":36,"context_window_size":1000000,"current_usage":{"input_tokens":144000}}`,
+			"ctx ▰▰▰▰▱▱▱▱▱▱ compact 36% · window 14% 144k/1M │ +0 -0"},
+		{"window rounds", `{"used_percentage":80,"context_window_size":200000,"current_usage":{"input_tokens":1,"cache_creation_input_tokens":"2","cache_read_input_tokens":28896}}`,
+			"ctx ▰▰▰▰▰▰▰▰▱▱ compact 80% · window 14% 29k/200k │ +0 -0"},
+		{"window rounds half up", `{"used_percentage":80,"context_window_size":200000,"current_usage":{"input_tokens":29000}}`,
+			"ctx ▰▰▰▰▰▰▰▰▱▱ compact 80% · window 15% 29k/200k │ +0 -0"},
+		{"rounding as Claude Code did before 2.1.336", `{"used_percentage":92,"context_window_size":200000,"current_usage":{"input_tokens":183000}}`,
+			"ctx ▰▰▰▰▰▰▰▰▰▱ 92% 183k/200k │ +0 -0"},
+		{"they match", `{"used_percentage":14.6,"context_window_size":1000000,"current_usage":{"input_tokens":144000}}`,
+			"ctx ▰▱▱▱▱▱▱▱▱▱ 14% 144k/1M │ +0 -0"},
+		{"no size", `{"used_percentage":36,"current_usage":{"input_tokens":144000}}`,
+			"ctx ▰▰▰▰▱▱▱▱▱▱ 36% │ +0 -0"},
+		{"zero size", `{"used_percentage":36,"context_window_size":0,"current_usage":{"input_tokens":144000}}`,
+			"ctx ▰▰▰▰▱▱▱▱▱▱ 36% 144k/0 │ +0 -0"},
+		{"negative size", `{"used_percentage":36,"context_window_size":-5,"current_usage":{"input_tokens":144000}}`,
+			"ctx ▰▰▰▰▱▱▱▱▱▱ 36% 144k/-5 │ +0 -0"},
+		{"huge tokens", `{"used_percentage":36,"context_window_size":1,"current_usage":{"input_tokens":1e300}}`,
+			"ctx ▰▰▰▰▱▱▱▱▱▱ compact 36% · window 2147483647% 1e+294M/1 │ +0 -0"},
+	} {
+		line := strings.Split(renderJSON(t, `{"context_window":`+c.cw+`}`, options(nil)), "\n")[1]
+		if line != c.want {
+			t.Errorf("%s: got %q, want %q", c.name, line, c.want)
+		}
+	}
+}
+
 func TestRenderColdCache(t *testing.T) {
 	js := `{"prompt_cache":{"warm":false,"recache_tokens_if_cold":161103,"ttl":"5m"}}`
 	line := strings.Split(renderJSON(t, js, options(nil)), "\n")[1]

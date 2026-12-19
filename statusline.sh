@@ -424,6 +424,8 @@ prog='
 
   (.context_window // {}) as $cw
   | ($cw.current_usage // {}) as $u
+  | (($u.input_tokens | num // 0) + ($u.cache_creation_input_tokens | num // 0)
+     + ($u.cache_read_input_tokens | num // 0)) as $used
   | (.prompt_cache // {}) as $pc
   | (.workspace // {}) as $ws
   | (now | gmtime) as $t | ($t[0] | floor) as $yr | ($t[1] | floor) as $mo
@@ -446,8 +448,13 @@ prog='
 
       ctx_pct:      ($cw.used_percentage | pct),
       ctx_size:     ($cw.context_window_size | human),
-      ctx_used:     ((($u.input_tokens | num // 0) + ($u.cache_creation_input_tokens | num // 0)
-                      + ($u.cache_read_input_tokens | num // 0)) | human),
+      ctx_used:     ($used | human),
+      # The share of the full window; used_percentage is of the auto-compact
+      # window since Claude Code 2.1.336.
+      ctx_window:   ($cw.context_window_size | num
+                     | if . == null or . <= 0 then null
+                       else $used * 100 / . | round
+                         | if . < 0 then 0 elif . > 2147483647 then 2147483647 else . end end),
       ctx_over200:  (.exceeds_200k_tokens // false),
 
       cache_known:  (.prompt_cache != null),
@@ -513,7 +520,13 @@ where_of "$cwd" "$proj"
 # ── Line 2: context and cache ──────────────────────────────────────────────
 ctx_seg "$ctx_pct"; l2=$CTX
 if [[ -n $ctx_pct ]]; then
-  [[ -n $ctx_size ]] && l2+=" ${D}${ctx_used}/${ctx_size}${R}"
+  # When the full window's share differs from the auto-compact one, show both.
+  if [[ -n $ctx_size && -n $ctx_window && $ctx_window != "$ctx_pct" ]]; then
+    level "$ctx_pct"; bar "$ctx_pct" 10
+    l2="ctx ${LEVEL}${BAR} compact ${ctx_pct}%${R} ${D}·${R} ${D}window ${ctx_window}% ${ctx_used}/${ctx_size}${R}"
+  elif [[ -n $ctx_size ]]; then
+    l2+=" ${D}${ctx_used}/${ctx_size}${R}"
+  fi
   [[ $ctx_over200 == true ]] && l2+=" ${YEL}>200k${R}"
 fi
 

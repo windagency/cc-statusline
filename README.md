@@ -4,7 +4,7 @@ A global Claude Code statusline for keeping an eye on context, cache, cost and p
 
 ```
 Opus 5.5 · medium · think │ claude-statusline on main* │ “Session name” │ v2.1.347
-ctx ▰▰▱▱▱▱▱▱▱▱ 18% 71k/1M │ ● cache 59m left ttl 1h · hit 93% │ +284 -0
+ctx ▰▰▰▰▱▱▱▱▱▱ compact 36% · window 14% 144k/1M │ ● cache 59m left ttl 1h · hit 93% │ +284 -0
 $0.81 · month $142.30 · extra ≈$4.20 │ ⏱ 16m (api 2m) │ 5h ▱▱▱▱▱ 6% ↻4h35m │ 7d ▰▰▱▱▱ 35% ↻3d19h
 ```
 
@@ -132,7 +132,7 @@ The repo's `.gitattributes` keeps the scripts' line endings as LF even with `cor
 | `Opus 5.5 · medium · think ⚡fast` | `model`, `effort`, `thinking`, `fast_mode` | Model, effort and fast mode are the biggest cost multipliers |
 | `project/subdir on branch*` | `workspace`, git | `*` = uncommitted changes. Git results are cached for 5s. Without git, the program still shows the branch, but no `*` |
 | `“Session name”` | `session_name` | Helps you tell parallel sessions apart |
-| `ctx ▰▰▱ 18% 71k/1M` | `context_window` | Green under 50%, yellow under 80%, red at 80% or more. Compact or clear before it turns red |
+| `ctx ▰▰▰ compact 36% · window 14% 144k/1M` | `context_window` | How full the context is. Since Claude Code 2.1.336, its percentage is of the auto-compact window, so `compact` is how close Claude Code is to compacting, and the bar shows it: green under 50%, yellow under 80%, red at 80% or more. `window` is the share of the whole context window those tokens fill. When the two are the same, as with auto-compact off or an older Claude Code, one figure shows: `ctx ▰▰ 18% 71k/1M`. Compact or clear before it turns red |
 | `>200k` | `exceeds_200k_tokens` | Long-context pricing applies past 200k on some models |
 | `● cache 59m left` / `○ cache cold (re-cache 161k)` | `prompt_cache` | If you resume after the cache expires, the whole context is billed again as cache writes |
 | `hit 93%` | `prompt_cache.hit_ratio` | A low hit ratio means you're paying full input price |

@@ -82,7 +82,12 @@ done < <(jq -nc --argjson now "$now" --arg repo "$repo" '
       {used_percentage: "91.7", context_window_size: 200000, current_usage: {input_tokens: "182000"}},
       {used_percentage: -4, context_window_size: 999600},
       {used_percentage: null}, {used_percentage: "abc"}, {used_percentage: 55.5, context_window_size: 1950000},
-      {used_percentage: 100}]),
+      {used_percentage: 100},
+      {used_percentage: 36, context_window_size: 1000000, current_usage: {input_tokens: 144000}},
+      {used_percentage: "80", context_window_size: "200000",
+       current_usage: {input_tokens: 1, cache_creation_input_tokens: "2", cache_read_input_tokens: 29996}},
+      {used_percentage: 12, context_window_size: 0, current_usage: {input_tokens: 5}},
+      {used_percentage: 7.9, context_window_size: 3, current_usage: {input_tokens: -1}}]),
     exceeds_200k_tokens: pick($i; [false, true, null]),
     prompt_cache: pick($i; [
       {warm: true, ttl: "1h", expires_at: ($now + 2850), hit_ratio: 0.9855},
