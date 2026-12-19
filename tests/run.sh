@@ -58,6 +58,9 @@ native() {
   fi
 }
 XDG_RUNTIME_DIR=$(native "$XDG_RUNTIME_DIR")
+# The month's spend is kept in the config folder: never the real one.
+export CLAUDE_CONFIG_DIR
+CLAUDE_CONFIG_DIR=$(native "$WORK/claude")
 
 # payload <fixture name | inline JSON>. Fixture epochs are re-anchored to "now"
 # so countdown assertions stay stable over time.
@@ -160,6 +163,71 @@ check  "999.6k rounds to 1M"   "{$M,\"context_window\":{\"used_percentage\":1,\"
 refute "999.6k is not 1000k"   "{$M,\"context_window\":{\"used_percentage\":1,\"context_window_size\":999600}}" "1000k"
 check  "1.95M floors to 1.9M"  "{$M,\"context_window\":{\"used_percentage\":1,\"context_window_size\":1950000}}" "/1.9M"
 check  "999.4k stays 999k"     "{$M,\"context_window\":{\"used_percentage\":1,\"context_window_size\":999400}}" "/999k"
+
+echo "── monthly spend"
+month=$(date -u +%Y-%m)
+y=${month%-*} m=$(( 10#${month#*-} - 1 ))
+if (( m == 0 )); then prev="$(( y - 1 ))-12"; else prev=$y-$(printf '%02d' "$m"); fi
+# spend <config dir> <json>: renders with that config folder.
+spend() { payload "$2" | CLAUDE_CONFIG_DIR=$(native "$1") NO_COLOR=1 STATUSLINE_GIT_TTL=0 "$SCRIPT" 2>&1; }
+cfg=$WORK/spend-a; led=$cfg/cc-statusline/spend/$month
+out=$(spend "$cfg" "{$M,\"session_id\":\"s1\",\"cost\":{\"total_cost_usd\":1.25}}")
+[[ $out == *'$1.25 · month $1.25'* && $out != *extra* && $(cat "$led/s1") == $'125\t125\t0' ]]
+verdict "spend: first render counts the session" "$(( $? == 0 ))" "$out"
+out=$(spend "$cfg" "{$M,\"session_id\":\"s2\",\"cost\":{\"total_cost_usd\":2},\"rate_limits\":{\"five_hour\":{\"used_percentage\":100}}}")
+[[ $out == *'$2.00 · month $3.25 · extra ≈$2.00 │ 5h'* ]]
+verdict "spend: adds sessions, spend past a limit is extra" "$(( $? == 0 ))" "$out"
+out=$(spend "$cfg" "{$M,\"session_id\":\"s1\",\"cost\":{\"total_cost_usd\":1.5},\"rate_limits\":{\"seven_day\":{\"used_percentage\":99.9}}}")
+[[ $out == *'month $3.50 · extra ≈$2.00'* && $(cat "$led/s1") == $'150\t150\t0' ]]
+verdict "spend: a later render adds the rise only" "$(( $? == 0 ))" "$out"
+out=$(spend "$cfg" "{$M,\"session_id\":\"s1\",\"cost\":{\"total_cost_usd\":0.25}}")
+[[ $out == *'month $3.75'* ]]
+verdict "spend: a cost that goes down starts again" "$(( $? == 0 ))" "$out"
+[[ -z $(find "$led" -name '.*' -type f) ]]
+verdict "spend: leaves no temporary files" "$(( $? == 0 ))"
+if (( WINDOWS )); then
+  skip "spend: the ledger folder is private" "Windows emulates permissions"
+else
+  [[ -n $(find "$led" -maxdepth 0 -perm 700) ]]
+  verdict "spend: the ledger folder is private" "$(( $? == 0 ))"
+fi
+
+cfg=$WORK/spend-b; led=$cfg/cc-statusline/spend/$month; mkdir -p "$led/dir"
+printf '1000\t1200\t300\n' > "$led/other"
+printf '007\t7\t0' > "$led/old"
+printf '9999\t9999\t9999\n' > "$led/.s1.123"
+printf '1\t2\n' > "$led/bad1"; printf '1\t\t2\t3\n' > "$led/bad2"; printf -- '-1\t2\t3\n' > "$led/bad3"
+printf '1\t2\t3\t4\n' > "$led/bad4"; printf '1234567890123456\t2\t3\n' > "$led/bad5"; printf '1\t2\t3\r\n' > "$led/bad6"
+printf '%s\t1\t1\n' 'x[$(touch '"$WORK"'/pwned3)]' > "$led/bad7"
+printf '1+1\t1\t1\n' > "$led/bad8"
+out=$(spend "$cfg" "{$M,\"session_id\":\"s1\",\"cost\":{\"total_cost_usd\":0.5},\"rate_limits\":{\"seven_day\":{\"used_percentage\":100}}}")
+[[ $out == *'month $10.57 · extra ≈$3.50'* && ! -e $WORK/pwned3 ]]
+verdict "spend: reads only well-formed files" "$(( $? == 0 ))" "$out"
+
+cfg=$WORK/spend-c; mkdir -p "$cfg/cc-statusline/spend/$prev"
+printf '900\t900\t0\n' > "$cfg/cc-statusline/spend/$prev/s1"
+out=$(spend "$cfg" "{$M,\"session_id\":\"s1\",\"cost\":{\"total_cost_usd\":10}}")
+[[ $out == *'month $1.00'* ]]
+verdict "spend: a session from last month counts only new spend" "$(( $? == 0 ))" "$out"
+
+cfg=$WORK/spend-d
+out=$(spend "$cfg" "{$M,\"session_id\":\"../../a b\",\"cost\":{\"total_cost_usd\":1}}")
+[[ $out == *'month $1.00'* && -f $cfg/cc-statusline/spend/$month/ab && -z $(find "$cfg" -maxdepth 1 -type f) ]]
+verdict "spend: the session id is a plain file name" "$(( $? == 0 ))" "$out"
+out=$(spend "$cfg" "{$M,\"session_id\":\"…\",\"cost\":{\"total_cost_usd\":1}}")
+[[ $out != *month* ]]; verdict "spend: no usable session id, no totals" "$(( $? == 0 ))" "$out"
+refute "spend: none without a session id" "{$M,\"cost\":{\"total_cost_usd\":1}}" "month"
+refute "spend: none without a cost" "{$M,\"session_id\":\"s1\"}" "month"
+: > "$WORK/spend-file"
+out=$(spend "$WORK/spend-file" "{$M,\"session_id\":\"s1\",\"cost\":{\"total_cost_usd\":1}}")
+[[ $out == *'$1.00'* && $out != *month* && $out != *rror* && $out != *denied* ]]
+verdict "spend: a folder that can't be made gives no totals, no error" "$(( $? == 0 ))" "$out"
+out=$(payload "{$M,\"session_id\":\"s1\",\"cost\":{\"total_cost_usd\":1}}" \
+      | env -u CLAUDE_CONFIG_DIR HOME="$WORK/home" NO_COLOR=1 STATUSLINE_GIT_TTL=0 "$SCRIPT" 2>&1)
+[[ $out == *'month $1.00'* && -f $WORK/home/.claude/cc-statusline/spend/$month/s1 ]]
+verdict "spend: defaults to ~/.claude" "$(( $? == 0 ))" "$out"
+out=$(payload "{$M,\"session_id\":\"s1\",\"cost\":{\"total_cost_usd\":1e20}}" | NO_COLOR=1 "$SCRIPT" 2>&1)
+[[ $out != *month* && $out != *'$'* ]]; verdict "spend: huge cost is dropped" "$(( $? == 0 ))" "$out"
 
 echo "── #8 no workspace"
 out=$(run "{$M}")
@@ -267,6 +335,7 @@ nocheck  "no jq: install hint"        full "jq not found" "$jq_hint"
 nocheck  "no jq: danger fixture"      danger "▰▰▰▰▰▰▰▰▰▱ 92%" '$73.46'
 nocheck  "no jq: minimal fixture"     minimal "Sonnet 5.5 │ tmp" "ctx ▱▱▱▱▱▱▱▱▱▱ –" '$0.00'
 norefute "no jq: no errors"           full "unbound" "error" "command not found"
+norefute "no jq: no monthly spend"    full "month"
 out=$(printf 'not json' | STATUSLINE_JQ=$NOJQ NO_COLOR=1 "$SCRIPT" 2>&1)
 [[ $out == "statusline: unreadable input" ]]; verdict "no jq: garbage input" "$(( $? == 0 ))" "$out"
 

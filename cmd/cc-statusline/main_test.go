@@ -186,3 +186,36 @@ func TestStablePath(t *testing.T) {
 		t.Errorf("not on PATH: got %q", got)
 	}
 }
+
+func TestMonthlySpendIsKeptInTheConfigFolder(t *testing.T) {
+	cfg := t.TempDir()
+	env := map[string]string{"NO_COLOR": "1", "CLAUDE_CONFIG_DIR": cfg}
+	out, _ := runWith(t, nil, `{"session_id":"s1","cost":{"total_cost_usd":1.25}}`, env)
+	if !strings.Contains(out, "$1.25 · month $1.25\n") {
+		t.Errorf("output %q", out)
+	}
+	// time.Unix(1797294811) is in December 2026.
+	b, err := os.ReadFile(filepath.Join(cfg, "cc-statusline", "spend", "2026-12", "s1"))
+	if err != nil || string(b) != "125\t125\t0\n" {
+		t.Errorf("ledger %q, %v", b, err)
+	}
+	out, _ = runWith(t, nil, `{"session_id":"s2","cost":{"total_cost_usd":2},"rate_limits":{"five_hour":{"used_percentage":100}}}`, env)
+	if !strings.Contains(out, "$2.00 · month $3.25 · extra ≈$2.00 │") {
+		t.Errorf("output %q", out)
+	}
+}
+
+func TestMonthlySpendDefaultsToTheHomeFolder(t *testing.T) {
+	home := t.TempDir()
+	runWith(t, nil, `{"session_id":"s1","cost":{"total_cost_usd":1}}`, map[string]string{"HOME": home})
+	if _, err := os.Stat(filepath.Join(home, ".claude", "cc-statusline", "spend", "2026-12", "s1")); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestNoMonthlySpendWithoutAFolder(t *testing.T) {
+	out, _ := runWith(t, nil, `{"session_id":"s1","cost":{"total_cost_usd":1}}`, map[string]string{"NO_COLOR": "1"})
+	if strings.Contains(out, "month") {
+		t.Errorf("output %q", out)
+	}
+}
