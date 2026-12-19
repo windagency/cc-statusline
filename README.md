@@ -17,7 +17,7 @@ It comes in two versions that show exactly the same thing:
 
 ## Install the program
 
-Version 0.1.0 is in a small internal pilot. Its builds aren't published for download yet: pilot users get the file for their platform from a maintainer (see [MAINTAINERS.md](MAINTAINERS.md)). The builds aren't code-signed, so macOS and Windows may warn the first time.
+Version 0.2.0 is in a small internal pilot. Its builds aren't published for download yet: pilot users get the file for their platform from a maintainer (see [MAINTAINERS.md](MAINTAINERS.md)). The builds aren't code-signed, so macOS and Windows may warn the first time.
 
 <details>
 <summary>Installing a pilot build</summary>
@@ -28,7 +28,7 @@ On macOS and Linux:
 
 ```sh
 mkdir -p ~/.local/bin
-mv cc-statusline_0.1.0_darwin_arm64 ~/.local/bin/cc-statusline   # use your file's name
+mv cc-statusline_0.2.0_darwin_arm64 ~/.local/bin/cc-statusline   # use your file's name
 chmod +x ~/.local/bin/cc-statusline
 xattr -d com.apple.quarantine ~/.local/bin/cc-statusline 2>/dev/null   # macOS: allow the unsigned program
 cc-statusline install
@@ -39,7 +39,7 @@ If `cc-statusline` isn't found, add `~/.local/bin` to your `PATH`. On Windows, i
 ```powershell
 $dir = "$env:LOCALAPPDATA\Programs\cc-statusline"
 New-Item -ItemType Directory -Force $dir | Out-Null
-Move-Item cc-statusline_0.1.0_windows_amd64.exe "$dir\cc-statusline.exe"   # use your file's name
+Move-Item cc-statusline_0.2.0_windows_amd64.exe "$dir\cc-statusline.exe"   # use your file's name
 Unblock-File "$dir\cc-statusline.exe"   # allow the unsigned program
 [Environment]::SetEnvironmentVariable("Path", [Environment]::GetEnvironmentVariable("Path", "User") + ";$dir", "User")
 & "$dir\cc-statusline.exe" install
@@ -50,7 +50,7 @@ Unblock-File "$dir\cc-statusline.exe"   # allow the unsigned program
 Or build it from this repo. With Go 1.27 or later:
 
 ```sh
-git checkout v0.1.0                                          # or stay on main for the latest
+git checkout v0.2.0                                          # or stay on main for the latest
 go build -o ~/.local/bin/cc-statusline ./cmd/cc-statusline   # any folder on your PATH
 cc-statusline install
 ```
@@ -195,7 +195,7 @@ dev/run.sh tests/compare.sh bin/cc-statusline                 # both versions si
 dev/run.sh go test ./internal/render -run '^$' -fuzz FuzzRender -fuzztime 60s
 ```
 
-To build a version for every platform, from a clean checkout of its tag: `dev/release.sh 0.1.0`. The programs and a `SHA256SUMS` file go into `bin/release/v0.1.0/`.
+To build a version for every platform, from a clean checkout of its tag: `dev/release.sh 0.2.0`. The programs and a `SHA256SUMS` file go into `bin/release/v0.2.0/`.
 
 | Path | Holds |
 |---|---|
