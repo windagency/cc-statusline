@@ -5,7 +5,7 @@ A global Claude Code statusline for keeping an eye on context, cache, cost and p
 ```
 Opus 5.5 · medium · think │ claude-statusline on main* │ “Session name” │ v2.1.347
 ctx ▰▰▱▱▱▱▱▱▱▱ 18% 71k/1M │ ● cache 59m left ttl 1h · hit 93% │ +284 -0
-$0.81 │ ⏱ 16m (api 2m) │ 5h ▱▱▱▱▱ 6% ↻4h35m │ 7d ▰▰▱▱▱ 35% ↻3d19h
+$0.81 · month $142.30 · extra ≈$4.20 │ ⏱ 16m (api 2m) │ 5h ▱▱▱▱▱ 6% ↻4h35m │ 7d ▰▰▱▱▱ 35% ↻3d19h
 ```
 
 It comes in two versions that show exactly the same thing:
@@ -138,6 +138,8 @@ The repo's `.gitattributes` keeps the scripts' line endings as LF even with `cor
 | `hit 93%` | `prompt_cache.hit_ratio` | A low hit ratio means you're paying full input price |
 | `+284 -0` | `cost.total_lines_*` | Lines changed this session |
 | `$0.81` | `cost.total_cost_usd` | API-equivalent cost. On a subscription it's an estimate, not a bill |
+| `month $142.30` | `cost.total_cost_usd`, `session_id` | This calendar month's cost (UTC) across every session on this machine, at API list prices on every plan. Close to the bill on API billing; mostly notional on Pro, Max and Team seats. See [Monthly spend](#monthly-spend) |
+| `extra ≈$4.20` | `cost.total_cost_usd`, `rate_limits` | The part of that spent while a 5h or 7d limit was at 100%. On a Team or Enterprise seat, that's when usage credits are spent. Shown once there is some, and never without `rate_limits` in the payload |
 | `⏱ 16m (api 2m)` | `cost.total_*duration_ms` | Wall-clock time compared with time spent waiting on the model |
 | `5h ▱ 6% ↻4h35m` / `7d ▰▰ 35% ↻3d19h` | `rate_limits` | Plan usage and time until reset. Hidden for API-key users |
 
@@ -153,10 +155,32 @@ Set these environment variables in your shell profile:
 | `STATUSLINE_COST_CRIT` | `50` | Session cost (USD) at which the cost turns red |
 | `STATUSLINE_GIT_TTL` | `5` | How many seconds git status stays cached |
 | `NO_COLOR` | unset | Turns off ANSI colours |
-| `CLAUDE_CONFIG_DIR` | `~/.claude` | Where the installers find `settings.json` |
+| `CLAUDE_CONFIG_DIR` | `~/.claude` | Where the installers find `settings.json`, and where the month's spend is kept |
 | `STATUSLINE_JQ` | `jq` | Bash script only: the jq command to use, for example a full path to `jq.exe` that isn't on `PATH`. Used by `install.sh` too |
 
 The cost is always shown with a decimal point, whatever your locale. Its colour follows the amount shown, rounded to the cent. A threshold must be a plain decimal such as `12.5`; anything else, including `1e1` or a negative number, falls back to its default. A negative cost shows as `$0.00`.
+
+### Monthly spend
+
+The statusline keeps a small ledger so it can add up every session's cost for the month. Each session has its own file, `~/.claude/cc-statusline/spend/<YYYY-MM>/<session id>`, holding three amounts in cents: what the session spent this month, its cost when last seen, and the extra. Both versions read and write the same files, so you can switch between them.
+
+`month` is Claude Code's estimate of what your use would cost at API list prices. It's worked out the same way on every plan, but it means something different on each:
+
+- **API billing (Console or a cloud provider):** close to what you're billed, give or take any pricing your organisation has agreed.
+- **Pro, Max and Team seats:** mostly notional. Use within the 5h and 7d limits is covered by the seat; only usage credits, spent once a limit runs out, cost extra. `extra ≈` estimates that part.
+- **Enterprise:** depends on your contract.
+
+For real figures, run `/usage` in Claude Code: on a Team or Enterprise seat it shows your own spend this month against any limit your organisation set. Admins can also see estimated spend per user and per model in the spend report in the organisation's analytics.
+
+The numbers are rough:
+
+- They're estimates, not your bill, and may differ from it even on API billing.
+- They only count sessions on this machine that ran with this statusline, from the day you installed this version. Use on other machines and in claude.ai isn't included.
+- The extra is a guess. Any rise in a session's cost seen while a plan limit shows 100% counts as extra, even if the limit was reached partway through that turn. Usage credits may not be charged at exactly those prices.
+- The extra needs `rate_limits` in the payload. Claude Code's statusline docs say it appears only for Pro, Max and Ultra subscribers, or behind a gateway that sets a spend limit, but a Team seat on Claude Code 2.1.351 does send `five_hour` and `seven_day` (checked in December 2026). We haven't checked Enterprise. Where the payload has no `rate_limits`, as with API billing, `extra` never shows. We also haven't yet seen a payload taken while usage credits were being spent, so it's unconfirmed that `used_percentage` reaches 100 then.
+- Months are UTC calendar months, which may not match your billing cycle. A session that runs into a new month counts only what it spends after the month starts.
+
+The basic view without jq doesn't show them. To start again, delete the month's folder.
 
 ## Development
 
@@ -179,6 +203,7 @@ To build a version for every platform, from a clean checkout of its tag: `dev/re
 | `internal/payload` | Tolerant reading of Claude Code's JSON, with the same rules as the script's jq |
 | `internal/render` | Segments, colours, sizes, durations, cost and the three lines |
 | `internal/gitinfo` | Git status, its cache, and the `.git/HEAD` fallback |
+| `internal/ledger` | The month's spend across sessions: the files `statusline.sh` shares |
 | `internal/settings` | Editing `settings.json` in order, install and uninstall |
 | `statusline.sh`, `install.sh` | The deprecated bash version |
 | `tests/run.sh`, `tests/compare.sh`, `tests/fixtures/` | Acceptance tests, the side-by-side check, sample payloads |
@@ -190,7 +215,7 @@ Until the script is retired, a change to what the statusline shows goes into bot
 
 **CI.** Every push to a pull request runs on Ubuntu, on macOS under the system bash 3.2, and on Windows under Git Bash: `shellcheck` (pinned to v0.11.0, on Linux), the script's tests, `gofmt`, `go vet`, the Go tests, then the shared tests and the side-by-side check on the built program. On Windows the tests give the program `C:/` paths, as Claude Code does, since a native program can't read Git Bash's `/d/...` paths. **Temporary:** macOS runs on Intel (`macos-26-intel`), because GitHub's hosted macOS arm64 runners often never pick a job up ([actions/runner-images#15291](https://github.com/actions/runner-images/issues/15291)). Switch `ci.yml` back to `macos-latest` once they start jobs reliably again, retesting regularly in a pull request. Revisit it when the repo moves to Bitbucket, whose Pipelines run macOS only on self-hosted runners.
 
-**Tests.** They only touch a temporary directory: the git cache and the installers' config folder are redirected there. Render budget: 100ms, or 250ms on Windows. The script takes about 10ms on Linux and 90ms on Windows; the program takes 2ms and 15ms. The fixtures in `tests/fixtures/` are sanitised copies of a real payload from Claude Code 2.1.3xx. To see what your version sends, point `statusLine.command` at `tee /tmp/sl.json` for a moment.
+**Tests.** They only touch a temporary directory: the git cache, the spend ledger and the installers' config folder are redirected there. Render budget: 100ms, or 250ms on Windows. The script takes about 10ms on Linux and 90ms on Windows; the program takes 2ms and 15ms. The fixtures in `tests/fixtures/` are sanitised copies of a real payload from Claude Code 2.1.3xx. To see what your version sends, point `statusLine.command` at `tee /tmp/sl.json` for a moment.
 
 **Shared between the versions.** Both read the same settings and cache git status in the same files (`${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/claude-statusline-<uid>`, private, never a symlink). The program writes `settings.json` byte for byte as jq does, so switching installers doesn't reformat it. Where the script's jq fails on a wrongly typed field, such as `"model": "x"`, and prints `statusline: unreadable input`, the program just drops that segment.
 

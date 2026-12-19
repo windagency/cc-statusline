@@ -34,8 +34,8 @@ Please don't add steps that install Go or other tools on the host.
 <summary>Rules the code follows</summary>
 
 - **Go:** standard library only, formatted with `gofmt`. A new dependency needs discussing first.
-- **Bash:** stays compatible with bash 3.2, the macOS default, so no associative arrays or `mapfile`. Starting a process is slow on Windows, so a render starts only `jq` and, when its cache is stale, `git`.
-- **No network calls.** The statusline reads the session data Claude Code passes in and, when git is installed, the repository's status. Nothing else.
+- **Bash:** stays compatible with bash 3.2, the macOS default, so no associative arrays or `mapfile`. Starting a process is slow on Windows, so a render starts only `jq`; `git` when its cache is stale; `mv` when the session's cost has moved; and `mkdir` once a month.
+- **No network calls.** The statusline reads the session data Claude Code passes in, its own spend ledger under `~/.claude/cc-statusline` and, when git is installed, the repository's status. Nothing else.
 - **Untrusted input:** nothing in the payload may break the render or the terminal. Control characters are removed from everything shown, and a test covers each new field's odd values and types.
 - **`settings.json`:** edited in place, keeping key order and other keys, with a backup that is never overwritten.
 - **Fixtures:** sanitise any real payload before committing it, removing names, paths and session ids.
