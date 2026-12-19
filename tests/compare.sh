@@ -12,13 +12,15 @@ BIN=${1:?usage: tests/compare.sh <path to cc-statusline>}
 SCRIPT=$PWD/statusline.sh
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
-export XDG_RUNTIME_DIR=$WORK STATUSLINE_GIT_TTL=0
+# Both versions share one spend ledger, as they would on a machine that
+# switches between them; it is never the real one.
+export XDG_RUNTIME_DIR=$WORK STATUSLINE_GIT_TTL=0 CLAUDE_CONFIG_DIR=$WORK/claude
 unset NO_COLOR
 now=$(date +%s)
 repo=$PWD
 # A native Windows program reads C:/... paths, as Claude Code sends there.
 if command -v cygpath >/dev/null; then
-  repo=$(cygpath -m "$PWD") XDG_RUNTIME_DIR=$(cygpath -m "$WORK")
+  repo=$(cygpath -m "$PWD") XDG_RUNTIME_DIR=$(cygpath -m "$WORK") CLAUDE_CONFIG_DIR=$(cygpath -m "$WORK/claude")
 fi
 same=0 diff=0
 
@@ -52,6 +54,7 @@ while IFS= read -r js; do
 done < <(jq -nc --argjson now "$now" --arg repo "$repo" '
   def pick($i; $xs): $xs[$i % ($xs | length)];
   range(300) as $i | {
+    session_id: pick($i; ["s1", "s2", null, "../x", 42, "a\u001b b", "\u2026", "s3", {}]),
     model: pick($i; [{display_name: "Opus 5.5"}, {id: "claude-x"}, {}, {display_name: "a\u001b[31mb"}]),
     effort: pick($i; [{level: "high"}, {}, {level: null}]),
     thinking: pick($i; [{enabled: true}, {enabled: false}, {}]),

@@ -62,5 +62,8 @@ func (s Style) Cost(cents, warn, crit int64) string {
 	case cents >= warn:
 		colour = s.Yellow
 	}
-	return fmt.Sprintf("%s$%d.%02d%s", colour, cents/100, cents%100, s.Reset)
+	return colour + Money(cents) + s.Reset
 }
+
+// Money is "$12.34", from whole cents.
+func Money(cents int64) string { return fmt.Sprintf("$%d.%02d", cents/100, cents%100) }

@@ -6,7 +6,8 @@
 # 100ms, 250ms on Windows, enforced by tests/run.sh) and must never fail: any missing or malformed
 # field is simply omitted. Keep it bash 3.2 compatible (macOS /bin/bash) and
 # runnable under Git Bash on Windows, where every process start is expensive:
-# a render starts only jq and, when the cache is stale, git. Helpers set
+# a render starts only jq; git when its cache is stale; mv when the session's
+# cost has moved; and mkdir once a month. Helpers set
 # variables instead of being called through $(...), which would fork.
 #
 # Tunables (env, set them in your shell profile):
@@ -15,6 +16,11 @@
 #   STATUSLINE_GIT_TTL     seconds to cache git status      (default 5)
 #   NO_COLOR               disable ANSI colours when set
 #   STATUSLINE_JQ          jq command to use                (default jq)
+#   CLAUDE_CONFIG_DIR      where the month's spend is kept  (default ~/.claude)
+#
+# The month's spend across sessions is kept in one small file per session
+# under $CLAUDE_CONFIG_DIR/cc-statusline/spend/<YYYY-MM>, shared with the Go
+# program: see spend_seg, and internal/ledger for the format.
 #
 # Without jq, a reduced statusline (model, folder, branch, context, cost) is
 # parsed in pure bash, with a hint on how to install jq for the rest.
@@ -97,7 +103,72 @@ cost_seg() {
   if   (( cents >= crit )); then cc=$RED
   elif (( cents >= warn )); then cc=$YEL
   else cc=$GRN; fi
-  COST="${cc}\$$(( cents / 100 )).$(( cents % 100 / 10 ))$(( cents % 10 ))${R}"
+  money "$cents"; COST="${cc}${MONEY}${R}"
+}
+
+# money <cents>: sets MONEY to "$12.34".
+money() {
+  MONEY="\$$(( $1 / 100 )).$(( $1 % 100 / 10 ))$(( $1 % 10 ))"
+}
+
+# spend_seg <cents> <exhausted 0|1>: records the session's cost in the
+# ledger and sets SPEND to " · month $142.30 · extra ≈$4.20", or to nothing
+# without a session id, a month or a usable folder. Each session has its own
+# file, <month>/<session>, holding "<spent this month>\t<cost last seen>\t
+# <extra>" in whole cents; only the session writes it. The rise in cost since
+# the session was last seen is added to the month, and to the extra while a
+# plan limit is used up. Uses $session, $month and $prev_month from the jq
+# pass (session_file is the sanitised session id). Starts mkdir once a month, and mv only when the session's cost moved.
+LEDGER_RE=$'^([0-9]{1,15})\t([0-9]{1,15})\t([0-9]{1,15})$'
+MAX_CENTS=999999999999999
+spend_seg() {
+  local cents=$1 exhausted=$2 base dir f line tm=0 tx=0 own=0 om=0 ol=0 ox=0 delta nm nx
+  SPEND=''
+  [[ -n $session_file && -n $month && -n $prev_month ]] || return 0
+  if [[ -n ${CLAUDE_CONFIG_DIR:-} ]]; then base=$CLAUDE_CONFIG_DIR
+  elif [[ -n ${HOME:-} ]]; then base=$HOME/.claude
+  else return 0; fi
+  base+=/cc-statusline/spend
+  dir=$base/$month
+  if [[ ! -d $dir ]]; then   # once a month; private, like the Go program's
+    ( umask 077 && mkdir -p "$dir" ) 2>/dev/null
+    [[ -d $dir ]] || return 0
+  fi
+  (( cents > MAX_CENTS )) && cents=$MAX_CENTS
+  for f in "$dir"/*; do
+    [[ -f $f ]] || continue
+    line=''
+    IFS= read -r line < "$f"
+    [[ $line =~ $LEDGER_RE ]] || continue
+    if [[ ${f##*/} == "$session_file" ]]; then
+      own=1 om=$(( 10#${BASH_REMATCH[1]} )) ol=$(( 10#${BASH_REMATCH[2]} )) ox=$(( 10#${BASH_REMATCH[3]} ))
+    else
+      tm=$(( tm + 10#${BASH_REMATCH[1]} )); (( tm > MAX_CENTS )) && tm=$MAX_CENTS
+      tx=$(( tx + 10#${BASH_REMATCH[3]} )); (( tx > MAX_CENTS )) && tx=$MAX_CENTS
+    fi
+  done
+  # A session that began last month counts only what it spends now.
+  if (( ! own )) && [[ -f $base/$prev_month/$session_file ]]; then
+    line=''
+    IFS= read -r line < "$base/$prev_month/$session_file"
+    [[ $line =~ $LEDGER_RE ]] && ol=$(( 10#${BASH_REMATCH[2]} ))
+  fi
+  if (( cents < ol )); then delta=$cents; else delta=$(( cents - ol )); fi   # < : it started again
+  nm=$(( om + delta )); (( nm > MAX_CENTS )) && nm=$MAX_CENTS
+  nx=$ox
+  if (( exhausted )); then nx=$(( ox + delta )); (( nx > MAX_CENTS )) && nx=$MAX_CENTS; fi
+  # Write then rename, so a parallel render never reads a half-written file.
+  if (( ! own || nm != om || cents != ol || nx != ox )); then
+    if ! { printf '%s\t%s\t%s\n' "$nm" "$cents" "$nx" > "$dir/.$session_file.$$" \
+           && mv -f "$dir/.$session_file.$$" "$dir/$session_file"; } 2>/dev/null; then
+      rm -f "$dir/.$session_file.$$" 2>/dev/null
+    fi
+  fi
+  tm=$(( tm + nm )); (( tm > MAX_CENTS )) && tm=$MAX_CENTS
+  tx=$(( tx + nx )); (( tx > MAX_CENTS )) && tx=$MAX_CENTS
+  money "$tm"; SPEND=" ${D}·${R} ${D}month${R} ${MONEY}"
+  if (( tx > 0 )); then money "$tx"; SPEND+=" ${D}·${R} ${YEL}extra ≈${MONEY}${R}"; fi
+  return 0
 }
 
 # git_info <dir>: sets GIT_INFO to "branch[*]" (or "@sha[*]" when detached),
@@ -337,6 +408,7 @@ prog='
   | ($cw.current_usage // {}) as $u
   | (.prompt_cache // {}) as $pc
   | (.workspace // {}) as $ws
+  | (now | gmtime) as $t | ($t[0] | floor) as $yr | ($t[1] | floor) as $mo
   | {
       model:        (.model.display_name // .model.id // "?" | text),
       effort:       (.effort.level | text),
@@ -346,6 +418,10 @@ prog='
       vim:          (.vim.mode | text),
       style:        (.output_style.name // "default" | text),
       version:      (.version | text),
+      # A plain file name for the spend ledger, and the months it uses (UTC).
+      session_file: (.session_id | text | gsub("[^A-Za-z0-9_-]"; "") | .[0:64]),
+      month:        "\($yr)-\($mo + 1 | pad2)",
+      prev_month:   (if $mo == 0 then "\($yr - 1)-12" else "\($yr)-\($mo | pad2)" end),
       session:      (.session_name | text),
       cwd:          ($ws.current_dir // .cwd | path),
       proj:         ($ws.project_dir // $ws.current_dir // .cwd | path),
@@ -441,6 +517,10 @@ l2+="${SEP}${GRN}+${added}${R} ${RED}-${removed}${R}"
 l3=''
 if [[ -n $cost_cents ]]; then
   cost_seg "$cost_cents"; l3=$COST
+  exhausted=0
+  [[ -n $rl5_pct ]] && (( rl5_pct >= 100 )) && exhausted=1
+  [[ -n $rl7_pct ]] && (( rl7_pct >= 100 )) && exhausted=1
+  spend_seg "$cost_cents" "$exhausted"; l3+=$SPEND
 fi
 if [[ -n $wall ]]; then
   t="${wall}"

@@ -10,6 +10,9 @@
 //	STATUSLINE_GIT_TTL     seconds to cache git status      (default 5)
 //	NO_COLOR               disable ANSI colours when set
 //	CLAUDE_CONFIG_DIR      Claude Code's settings folder (default ~/.claude)
+//
+// The month's spend across sessions is kept in
+// $CLAUDE_CONFIG_DIR/cc-statusline/spend (see internal/ledger).
 package main
 
 import (
@@ -24,6 +27,7 @@ import (
 	"time"
 
 	"github.com/windagency/cc-statusline/internal/gitinfo"
+	"github.com/windagency/cc-statusline/internal/ledger"
 	"github.com/windagency/cc-statusline/internal/payload"
 	"github.com/windagency/cc-statusline/internal/render"
 	"github.com/windagency/cc-statusline/internal/settings"
@@ -91,27 +95,44 @@ func statusline(stdin io.Reader, getenv func(string) string, now time.Time) stri
 		TTL:      gitTTL(getenv("STATUSLINE_GIT_TTL")),
 		Now:      now.Unix(),
 	}
+	spend := ledger.Ledger{}
+	if dir, err := configDir(getenv); err == nil {
+		spend.Dir = filepath.Join(dir, "cc-statusline", "spend")
+	}
 	return render.Render(v, render.Options{
 		Style:     render.NewStyle(getenv("NO_COLOR") == ""),
 		WarnCents: render.ThresholdCents(getenv("STATUSLINE_COST_WARN"), 1000),
 		CritCents: render.ThresholdCents(getenv("STATUSLINE_COST_CRIT"), 5000),
 		Now:       float64(now.UnixNano()) / 1e9,
 		Git:       git.Info,
+		Spend: func(session string, cents int64, exhausted bool) (int64, int64, bool) {
+			t, ok := spend.Record(now, session, cents, exhausted)
+			return t.Month, t.Extra, ok
+		},
 	})
+}
+
+// configDir is Claude Code's settings folder: CLAUDE_CONFIG_DIR, or
+// .claude in the home folder.
+func configDir(getenv func(string) string) (string, error) {
+	if dir := getenv("CLAUDE_CONFIG_DIR"); dir != "" {
+		return dir, nil
+	}
+	home := getenv("HOME")
+	if home == "" {
+		home = getenv("USERPROFILE") // Windows
+	}
+	if home == "" {
+		return "", fmt.Errorf("no home folder: set CLAUDE_CONFIG_DIR")
+	}
+	return filepath.Join(home, ".claude"), nil
 }
 
 // setup installs or uninstalls the statusline in Claude Code's settings.
 func setup(action string, stdout io.Writer, getenv func(string) string) error {
-	dir := getenv("CLAUDE_CONFIG_DIR")
-	if dir == "" {
-		home := getenv("HOME")
-		if home == "" {
-			home = getenv("USERPROFILE") // Windows
-		}
-		if home == "" {
-			return fmt.Errorf("no home folder: set CLAUDE_CONFIG_DIR")
-		}
-		dir = filepath.Join(home, ".claude")
+	dir, err := configDir(getenv)
+	if err != nil {
+		return err
 	}
 	exe, err := os.Executable()
 	if err != nil {

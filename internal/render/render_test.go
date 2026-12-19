@@ -139,3 +139,64 @@ func TestRenderColoursEveryLineAndResets(t *testing.T) {
 		}
 	}
 }
+
+func TestRenderMonthAndExtra(t *testing.T) {
+	type call struct {
+		session   string
+		cents     int64
+		exhausted bool
+	}
+	var calls []call
+	opts := options(nil)
+	opts.Spend = func(session string, cents int64, exhausted bool) (int64, int64, bool) {
+		calls = append(calls, call{session, cents, exhausted})
+		return 14230, 420, true
+	}
+	js := `{"session_id":"s1","cost":{"total_cost_usd":0.81},
+		"rate_limits":{"five_hour":{"used_percentage":100},"seven_day":{"used_percentage":35}}}`
+	got := renderJSON(t, js, opts)
+	if want := "$0.81 · month $142.30 · extra ≈$4.20 │ 5h ▰▰▰▰▰ 100%"; !strings.Contains(got, want) {
+		t.Errorf("got:\n%s\nwant it to contain %q", got, want)
+	}
+	if len(calls) != 1 || calls[0] != (call{"s1", 81, true}) {
+		t.Errorf("calls: %+v", calls)
+	}
+}
+
+func TestRenderMonthWithoutExtra(t *testing.T) {
+	var exhausted bool
+	opts := options(nil)
+	opts.Spend = func(_ string, _ int64, e bool) (int64, int64, bool) { exhausted = e; return 100, 0, true }
+	got := renderJSON(t, `{"cost":{"total_cost_usd":1},"rate_limits":{"seven_day":{"used_percentage":99.9}}}`, opts)
+	if !strings.Contains(got, "$1.00 · month $1.00 │ 7d") || strings.Contains(got, "extra") {
+		t.Errorf("got:\n%s", got)
+	}
+	if exhausted {
+		t.Error("99.9% counted as used up")
+	}
+}
+
+func TestRenderNoMonthWithoutCostOrLedger(t *testing.T) {
+	opts := options(nil)
+	asked := false
+	opts.Spend = func(string, int64, bool) (int64, int64, bool) { asked = true; return 0, 0, false }
+	if got := renderJSON(t, `{"cost":{"total_cost_usd":1}}`, opts); strings.Contains(got, "month") {
+		t.Errorf("got:\n%s", got)
+	}
+	asked = false
+	renderJSON(t, `{"cost":{}}`, opts)
+	if asked {
+		t.Error("asked for totals without a session cost")
+	}
+}
+
+func TestRenderMonthColours(t *testing.T) {
+	opts := options(nil)
+	opts.Style = NewStyle(true)
+	opts.Spend = func(string, int64, bool) (int64, int64, bool) { return 100, 50, true }
+	got := renderJSON(t, `{"cost":{"total_cost_usd":1}}`, opts)
+	want := " \x1b[2m·\x1b[0m \x1b[2mmonth\x1b[0m $1.00 \x1b[2m·\x1b[0m \x1b[33mextra ≈$0.50\x1b[0m"
+	if !strings.Contains(got, want) {
+		t.Errorf("got %q", got)
+	}
+}

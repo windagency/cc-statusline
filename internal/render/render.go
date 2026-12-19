@@ -16,6 +16,10 @@ type Options struct {
 	// Git returns "branch[*]" or "@sha7[*]" for a folder, or "" when it is
 	// not a repository.
 	Git func(dir string) string
+	// Spend records the session's cost, in cents, and returns this month's
+	// totals across sessions, in cents. exhausted is true while a plan
+	// limit is used up. Nil, or not ok, leaves the totals out.
+	Spend func(session string, cents int64, exhausted bool) (month, extra int64, ok bool)
 }
 
 // Render returns the statusline: two or three lines, each ending in \n.
@@ -159,11 +163,36 @@ func wholeOrZero(v any) string {
 	return payload.FormatNumber(math.Floor(n))
 }
 
+// spend is " · month $142.30 · extra ≈$4.20", or "" without totals. The
+// extra shows once there is some.
+func spend(v any, cents int64, o Options) string {
+	if o.Spend == nil {
+		return ""
+	}
+	exhausted := false
+	for _, key := range []string{"five_hour", "seven_day"} {
+		if pct, ok := payload.Pct(payload.At(v, "rate_limits", key, "used_percentage")); ok && pct >= 100 {
+			exhausted = true
+		}
+	}
+	month, extra, ok := o.Spend(payload.Text(payload.At(v, "session_id")), cents, exhausted)
+	if !ok {
+		return ""
+	}
+	s := o.Style
+	dot := " " + s.Dim + "·" + s.Reset + " "
+	out := dot + s.Dim + "month" + s.Reset + " " + Money(month)
+	if extra > 0 {
+		out += dot + s.Yellow + "extra ≈" + Money(extra) + s.Reset
+	}
+	return out
+}
+
 func lineThree(v any, o Options) string {
 	s := o.Style
 	var segs []string
 	if cents, ok := Cents(payload.At(v, "cost", "total_cost_usd")); ok {
-		segs = append(segs, s.Cost(cents, o.WarnCents, o.CritCents))
+		segs = append(segs, s.Cost(cents, o.WarnCents, o.CritCents)+spend(v, cents, o))
 	}
 	if wall := Millis(payload.At(v, "cost", "total_duration_ms")); wall != "" {
 		t := "⏱ " + wall
