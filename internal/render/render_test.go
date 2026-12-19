@@ -200,3 +200,45 @@ func TestRenderMonthColours(t *testing.T) {
 		t.Errorf("got %q", got)
 	}
 }
+
+func TestRenderExtraAgainstALimit(t *testing.T) {
+	for _, c := range []struct {
+		extra, limit int64
+		want         string
+	}{
+		{2140, 5000, "$1.00 · month $1.00 · extra ▰▰▱▱▱ ≈$21.40/$50\n"},
+		{0, 5000, "$1.00 · month $1.00 · extra ▱▱▱▱▱ ≈$0.00/$50\n"},
+		{300, 1250, "$1.00 · month $1.00 · extra ▰▱▱▱▱ ≈$3.00/$12.50\n"},
+		{6000, 5000, "$1.00 · month $1.00 · extra ▰▰▰▰▰ ≈$60.00/$50\n"},
+		{2140, 0, "$1.00 · month $1.00 · extra ≈$21.40\n"},
+	} {
+		opts := options(nil)
+		opts.ExtraLimitCents = c.limit
+		extra := c.extra
+		opts.Spend = func(string, int64, bool) (int64, int64, bool) { return 100, extra, true }
+		got := renderJSON(t, `{"cost":{"total_cost_usd":1}}`, opts)
+		if !strings.HasSuffix(got, c.want) {
+			t.Errorf("extra %d, limit %d: got\n%s\nwant it to end with %q", c.extra, c.limit, got, c.want)
+		}
+	}
+}
+
+func TestRenderExtraLimitColours(t *testing.T) {
+	for _, c := range []struct {
+		extra int64
+		want  string
+	}{
+		{2000, " \x1b[2m·\x1b[0m extra \x1b[32m▰▰▱▱▱ ≈$20.00/$50\x1b[0m"},
+		{2600, " \x1b[2m·\x1b[0m extra \x1b[33m▰▰▰▱▱ ≈$26.00/$50\x1b[0m"},
+		{4000, " \x1b[2m·\x1b[0m extra \x1b[31m▰▰▰▰▱ ≈$40.00/$50\x1b[0m"},
+	} {
+		opts := options(nil)
+		opts.Style = NewStyle(true)
+		opts.ExtraLimitCents = 5000
+		extra := c.extra
+		opts.Spend = func(string, int64, bool) (int64, int64, bool) { return 100, extra, true }
+		if got := renderJSON(t, `{"cost":{"total_cost_usd":1}}`, opts); !strings.Contains(got, c.want) {
+			t.Errorf("extra %d: got %q, want %q in it", c.extra, got, c.want)
+		}
+	}
+}

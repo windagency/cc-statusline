@@ -20,6 +20,9 @@ type Options struct {
 	// totals across sessions, in cents. exhausted is true while a plan
 	// limit is used up. Nil, or not ok, leaves the totals out.
 	Spend func(session string, cents int64, exhausted bool) (month, extra int64, ok bool)
+	// ExtraLimitCents is the user's spend limit for usage credits, in
+	// cents; above 0, the extra is shown against it with a bar.
+	ExtraLimitCents int64
 }
 
 // Render returns the statusline: two or three lines, each ending in \n.
@@ -164,7 +167,8 @@ func wholeOrZero(v any) string {
 }
 
 // spend is " · month $142.30 · extra ≈$4.20", or "" without totals. The
-// extra shows once there is some.
+// extra shows once there is some, or always with a limit, as
+// "extra ▰▱▱▱▱ ≈$4.20/$50", coloured like the plan limits.
 func spend(v any, cents int64, o Options) string {
 	if o.Spend == nil {
 		return ""
@@ -182,7 +186,11 @@ func spend(v any, cents int64, o Options) string {
 	s := o.Style
 	dot := " " + s.Dim + "·" + s.Reset + " "
 	out := dot + s.Dim + "month" + s.Reset + " " + Money(month)
-	if extra > 0 {
+	switch {
+	case o.ExtraLimitCents > 0:
+		pct := int(min(extra*100/o.ExtraLimitCents, 1000))
+		out += dot + "extra " + s.Level(pct) + Bar(pct, 5) + " ≈" + Money(extra) + "/" + Limit(o.ExtraLimitCents) + s.Reset
+	case extra > 0:
 		out += dot + s.Yellow + "extra ≈" + Money(extra) + s.Reset
 	}
 	return out

@@ -8,6 +8,7 @@
 //	STATUSLINE_COST_WARN   session cost turning yellow, USD (default 10)
 //	STATUSLINE_COST_CRIT   session cost turning red, USD    (default 50)
 //	STATUSLINE_GIT_TTL     seconds to cache git status      (default 5)
+//	STATUSLINE_EXTRA_LIMIT your spend limit for usage credits, USD (unset)
 //	NO_COLOR               disable ANSI colours when set
 //	CLAUDE_CONFIG_DIR      Claude Code's settings folder (default ~/.claude)
 //
@@ -100,16 +101,26 @@ func statusline(stdin io.Reader, getenv func(string) string, now time.Time) stri
 		spend.Dir = filepath.Join(dir, "cc-statusline", "spend")
 	}
 	return render.Render(v, render.Options{
-		Style:     render.NewStyle(getenv("NO_COLOR") == ""),
-		WarnCents: render.ThresholdCents(getenv("STATUSLINE_COST_WARN"), 1000),
-		CritCents: render.ThresholdCents(getenv("STATUSLINE_COST_CRIT"), 5000),
-		Now:       float64(now.UnixNano()) / 1e9,
-		Git:       git.Info,
+		Style:           render.NewStyle(getenv("NO_COLOR") == ""),
+		WarnCents:       render.ThresholdCents(getenv("STATUSLINE_COST_WARN"), 1000),
+		CritCents:       render.ThresholdCents(getenv("STATUSLINE_COST_CRIT"), 5000),
+		Now:             float64(now.UnixNano()) / 1e9,
+		Git:             git.Info,
+		ExtraLimitCents: extraLimit(getenv("STATUSLINE_EXTRA_LIMIT")),
 		Spend: func(session string, cents int64, exhausted bool) (int64, int64, bool) {
 			t, ok := spend.Record(now, session, cents, exhausted)
 			return t.Month, t.Extra, ok
 		},
 	})
+}
+
+// extraLimit reads STATUSLINE_EXTRA_LIMIT, in dollars, as cents: 0, for
+// no limit, unless it is a plain decimal from one cent to the ledger's cap.
+func extraLimit(s string) int64 {
+	if c := render.ThresholdCents(s, 0); c <= ledger.MaxCents {
+		return c
+	}
+	return 0
 }
 
 // configDir is Claude Code's settings folder: CLAUDE_CONFIG_DIR, or

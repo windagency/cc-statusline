@@ -65,5 +65,13 @@ func (s Style) Cost(cents, warn, crit int64) string {
 	return colour + Money(cents) + s.Reset
 }
 
+// Limit is a limit the user set: "$50" in whole dollars, else "$12.50".
+func Limit(cents int64) string {
+	if cents%100 == 0 {
+		return fmt.Sprintf("$%d", cents/100)
+	}
+	return Money(cents)
+}
+
 // Money is "$12.34", from whole cents.
 func Money(cents int64) string { return fmt.Sprintf("$%d.%02d", cents/100, cents%100) }
