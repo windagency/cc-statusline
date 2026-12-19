@@ -164,6 +164,25 @@ refute "999.6k is not 1000k"   "{$M,\"context_window\":{\"used_percentage\":1,\"
 check  "1.95M floors to 1.9M"  "{$M,\"context_window\":{\"used_percentage\":1,\"context_window_size\":1950000}}" "/1.9M"
 check  "999.4k stays 999k"     "{$M,\"context_window\":{\"used_percentage\":1,\"context_window_size\":999400}}" "/999k"
 
+echo "── context: compact and window"
+# Since Claude Code 2.1.336, used_percentage is of the auto-compact window.
+cw='"context_window":{"used_percentage":36,"context_window_size":1000000,"current_usage":{"input_tokens":144000}}'
+check  "both when they differ"      "{$M,$cw}" "ctx ▰▰▰▰▱▱▱▱▱▱ compact 36% · window 14% 144k/1M │"
+cw='"context_window":{"used_percentage":80,"context_window_size":200000,"current_usage":{"input_tokens":1,"cache_creation_input_tokens":"2","cache_read_input_tokens":28896}}'
+check  "window share rounds"        "{$M,$cw}" "compact 80% · window 14% 29k/200k │"
+cw='"context_window":{"used_percentage":80,"context_window_size":200000,"current_usage":{"input_tokens":29000}}'
+check  "window share rounds half up" "{$M,$cw}" "compact 80% · window 15% 29k/200k │"
+# Before 2.1.336, Claude Code rounded the share of the full window.
+cw='"context_window":{"used_percentage":92,"context_window_size":200000,"current_usage":{"input_tokens":183000}}'
+check  "older payloads: one figure" "{$M,$cw}" "ctx ▰▰▰▰▰▰▰▰▰▱ 92% 183k/200k │"
+cw='"context_window":{"used_percentage":14.6,"context_window_size":1000000,"current_usage":{"input_tokens":144000}}'
+check  "one figure when they match" "{$M,$cw}" "ctx ▰▱▱▱▱▱▱▱▱▱ 14% 144k/1M │"
+refute "no labels when they match"  "{$M,$cw}" "compact" "window"
+cw='"context_window":{"used_percentage":36,"context_window_size":0,"current_usage":{"input_tokens":144000}}'
+check  "zero window: one figure"    "{$M,$cw}" "ctx ▰▰▰▰▱▱▱▱▱▱ 36% 144k/0 │"
+cw='"context_window":{"used_percentage":36,"context_window_size":"-5","current_usage":{"input_tokens":144000}}'
+check  "negative window: one figure" "{$M,$cw}" "ctx ▰▰▰▰▱▱▱▱▱▱ 36% 144k/-5 │"
+
 echo "── monthly spend"
 month=$(date -u +%Y-%m)
 y=${month%-*} m=$(( 10#${month#*-} - 1 ))

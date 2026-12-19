@@ -8,6 +8,10 @@ Add a line under **Unreleased** in the same pull request as any change users wou
 
 ## Unreleased
 
+### Changed
+
+- The context segment shows both figures when they differ, as `ctx ▰▰▰▰▱▱▱▱▱▱ compact 36% · window 14% 144k/1M`. Since Claude Code 2.1.336, its percentage is of the auto-compact window, not the whole context window, so the old `36% 144k/1M` didn't add up. The bar and its colour follow `compact`. When the two figures are the same, one shows, as before.
+
 ## 0.3.1 (2026-12-19)
 
 Fourth pilot version, with one fix. The builds are still not code-signed.

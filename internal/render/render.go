@@ -2,6 +2,7 @@ package render
 
 import (
 	"math"
+	"strconv"
 	"strings"
 
 	"github.com/windagency/cc-statusline/internal/payload"
@@ -113,20 +114,29 @@ func lineTwo(v any, o Options) string {
 	pct, known := payload.Pct(payload.At(cw, "used_percentage"))
 
 	var b strings.Builder
-	b.WriteString(s.Context(pct, known))
-	if known {
-		if size := Human(payload.At(cw, "context_window_size")); size != "" {
-			u := payload.At(cw, "current_usage")
-			used := 0.0
-			for _, k := range []string{"input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"} {
-				n, _ := payload.Num(payload.At(u, k))
-				used += n
-			}
-			b.WriteString(" " + s.Dim + humanCount(used) + "/" + size + s.Reset)
+	if !known {
+		b.WriteString(s.Context(0, false))
+	} else if size := Human(payload.At(cw, "context_window_size")); size == "" {
+		b.WriteString(s.Context(pct, true))
+	} else {
+		u := payload.At(cw, "current_usage")
+		used := 0.0
+		for _, k := range []string{"input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"} {
+			n, _ := payload.Num(payload.At(u, k))
+			used += n
 		}
-		if isTrue(payload.At(v, "exceeds_200k_tokens")) {
-			b.WriteString(" " + s.Yellow + ">200k" + s.Reset)
+		tokens := humanCount(used) + "/" + size
+		// Since Claude Code 2.1.336, used_percentage is of the auto-compact
+		// window: when the full window's share differs, show both.
+		if window, ok := windowPct(used, payload.At(cw, "context_window_size")); ok && window != pct {
+			b.WriteString("ctx " + s.Level(pct) + Bar(pct, 10) + " compact " + strconv.Itoa(pct) + "%" + s.Reset +
+				" " + s.Dim + "·" + s.Reset + " " + s.Dim + "window " + strconv.Itoa(window) + "% " + tokens + s.Reset)
+		} else {
+			b.WriteString(s.Context(pct, true) + " " + s.Dim + tokens + s.Reset)
 		}
+	}
+	if known && isTrue(payload.At(v, "exceeds_200k_tokens")) {
+		b.WriteString(" " + s.Yellow + ">200k" + s.Reset)
 	}
 
 	if pc := payload.At(v, "prompt_cache"); pc != nil {
@@ -135,6 +145,21 @@ func lineTwo(v any, o Options) string {
 	b.WriteString(s.Sep() + s.Green + "+" + wholeOrZero(payload.At(v, "cost", "total_lines_added")) + s.Reset +
 		" " + s.Red + "-" + wholeOrZero(payload.At(v, "cost", "total_lines_removed")) + s.Reset)
 	return b.String()
+}
+
+// windowPct is the share of the full window that used tokens fill, rounded
+// as Claude Code rounds used_percentage of the full window: 0 when negative,
+// at most math.MaxInt32, and not ok without a positive size.
+func windowPct(used float64, size any) (int, bool) {
+	n, ok := payload.Num(size)
+	if !ok || n <= 0 {
+		return 0, false
+	}
+	f := math.Round(used * 100 / n)
+	if f < 0 || math.IsNaN(f) {
+		return 0, true
+	}
+	return int(math.Min(f, math.MaxInt32)), true
 }
 
 func cache(pc any, o Options) string {
