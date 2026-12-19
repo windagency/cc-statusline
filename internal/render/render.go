@@ -168,7 +168,7 @@ func wholeOrZero(v any) string {
 
 // spend is " · month $142.30 · extra ≈$4.20", or "" without totals. The
 // extra shows once there is some, or always with a limit, as
-// "extra ▰▱▱▱▱ ≈$4.20/$50", coloured like the plan limits.
+// "extra ▰▰▱▱▱ ≈$21.40/$50", coloured like the plan limits.
 func spend(v any, cents int64, o Options) string {
 	if o.Spend == nil {
 		return ""
