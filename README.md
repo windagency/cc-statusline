@@ -185,6 +185,8 @@ If your organisation sets you a spend limit for usage credits, put it in `STATUS
 
 The basic view without jq doesn't show `month` or `extra`. To start again, delete the month's folder.
 
+To count the part of the month from before you installed this version, run `dev/rebuild_ledger.py` from a clone of this repo. It needs Python 3 and nothing else, reads only Claude Code's transcripts in `~/.claude/projects`, and prices each response at API list prices. It prints what it would change; add `--write` to write it, after a backup. It can't rebuild the extra, and Claude Code deletes transcripts after 30 days by default. `dev/rebuild_ledger.py --help` explains the rest.
+
 ## Development
 
 Everything runs in a Docker container, so the host needs only Docker: no Go, modules or caches are installed on it. `dev/run.sh` builds the image (`dev/Dockerfile`, Go pinned by version and digest), mounts only this repo and runs offline unless `DEV_NETWORK=1`.
@@ -210,6 +212,8 @@ To build a version for every platform, from a clean checkout of its tag: `dev/re
 | `internal/settings` | Editing `settings.json` in order, install and uninstall |
 | `statusline.sh`, `install.sh` | The deprecated bash version |
 | `tests/run.sh`, `tests/compare.sh`, `tests/fixtures/` | Acceptance tests, the side-by-side check, sample payloads |
+| `dev/run.sh`, `dev/release.sh` | The development container, and the release builds |
+| `dev/rebuild_ledger.py` | Rebuilds a month of the spend ledger from Claude Code's transcripts |
 
 Until the script is retired, a change to what the statusline shows goes into both versions in the same pull request: `tests/compare.sh` renders the fixtures and 300 generated payloads with both and fails on any difference. The script gets fixes only, no new features.
 
